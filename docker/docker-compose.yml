@@ -25,11 +25,6 @@ services:
         read_only: true
         bind: {create_host_path: false, propagation: rslave}
       - type: bind
-        source: /mnt/cache
-        target: /mnt/cache
-        bind: {create_host_path: false}
-      # Repeat this block for each additional array data disk.
-      - type: bind
-        source: /mnt/disk1
-        target: /mnt/disk1
+        source: /mnt/${JELLYCACHE_POOL:-cache}
+        target: /mnt/${JELLYCACHE_POOL:-cache}
         bind: {create_host_path: false}

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from core.config import DISK, JellycacheError, identifier, relative
 from core.jellyfin_api import Episode
+from core.unraid_mounts import INVENTORY, REFRESH, validate_array_bindings
 from core.system_utils import cleanup_empty_parent_folders
 
 BACKUP_SUFFIX = ".jellycache"
@@ -95,7 +96,7 @@ def mover_idle():
 def check_writable_mounts(paths):
     for path in paths:
         if os.statvfs(path).f_flag & os.ST_RDONLY:
-            raise JellycacheError(f"Mount {path} is read-only. Add its writable Docker path mapping.")
+            raise JellycacheError(f"Mount {path} is read-only. {REFRESH}")
 
 
 class Storage:
@@ -115,8 +116,11 @@ class Storage:
                 self.disks[disk.name] = disk.joinpath(*suffix)
         # Docker mounts /mnt recursively read-only, exposing the full disk
         # inventory, then overlays writable binds for the pool and each disk.
-        if os.environ.get("JELLYCACHE_HOST_PROC"):
-            check_writable_mounts([mount, *(Path("/mnt") / name for name in self.disks)])
+        host_proc = os.environ.get("JELLYCACHE_HOST_PROC")
+        if host_proc:
+            disk_mounts = [Path("/mnt") / name for name in self.disks]
+            validate_array_bindings(disk_mounts, Path(host_proc), os.environ.get(INVENTORY))
+            check_writable_mounts([mount, *disk_mounts])
         if not self.disks:
             raise JellycacheError("No mounted Unraid array data disks were found")
         pool_device = mount.stat().st_dev

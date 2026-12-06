@@ -7,3 +7,4 @@ config/
 **/config.json
 state/
 tests/
+docker/docker-compose.disks.json*

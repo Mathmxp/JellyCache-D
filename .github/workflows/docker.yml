@@ -18,15 +18,37 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest
-      - run: docker build -f docker/Dockerfile -t jellycache-d:test .
-      - name: Smoke-test dashboard
+      - name: Exercise the Unraid installer on temporary Linux mounts
         run: |
-          docker run -d --name jellycache -e JELLYCACHE_PASSWORD=ci-local -p 127.0.0.1:5757:5757 jellycache-d:test
+          sudo mkdir -p /mnt/{disk3,cache,user}
+          # Model Unraid's propagated /mnt mount and two distinct media filesystems.
+          mountpoint -q /mnt || sudo mount --bind /mnt /mnt
+          sudo mount --make-rshared /mnt
+          for name in disk3 cache user; do sudo mount -t tmpfs tmpfs /mnt/$name; done
+          sudo mkdir -p /mnt/user/data/media
+          echo JELLYCACHE_PASSWORD=ci-local > .env
+          echo JELLYFIN_API_KEY=test-key >> .env
+          bash install-unraid.sh
           curl --retry 20 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:5757/api/health
           curl -fsS -u admin:ci-local http://127.0.0.1:5757/ | grep -q 'JellyCache-D'
+          docker exec jellycache-d test -w /mnt/disk3
+          sudo mkdir -p /mnt/disk5
+          sudo mount -t tmpfs tmpfs /mnt/disk5
+          cp docs/config.example.json /tmp/ci-config.json
+          docker cp /tmp/ci-config.json jellycache-d:/config/ci-config.json
+          if docker exec jellycache-d python jellycache.py --config /config/ci-config.json > /tmp/ci-preview.log 2>&1; then exit 1; fi
+          cat /tmp/ci-preview.log
+          grep -F 'New array disks need writable mappings: /mnt/disk5' /tmp/ci-preview.log
+          bash install-unraid.sh
+          docker exec jellycache-d python -c "import os; assert os.environ['JELLYCACHE_ARRAY_DISKS'] == 'disk3,disk5'"
+          docker exec jellycache-d test -w /mnt/disk5
+          docker exec jellycache-d python -c "from pathlib import Path; from core.config import Settings; from core.file_operations import Storage; assert set(Storage(Settings.load(Path('/config/ci-config.json'))).disks) == {'disk3', 'disk5'}"
+          sudo mkdir -p /boot/config/plugins/dockerMan/templates-user
+          sudo bash install-unraid.sh template
+          sudo grep -F 'Target="/mnt/disk5"' /boot/config/plugins/dockerMan/templates-user/my-jellycache-d.xml
       - name: Show container log on failure
         if: failure()
-        run: docker logs jellycache
+        run: docker logs jellycache-d
   publish:
     needs: test
     if: github.event_name == 'release'
