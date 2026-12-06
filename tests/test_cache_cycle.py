@@ -1,0 +1,304 @@
+"""Test Jellyfin's HTTP contract and the actual file lifecycle on temp storage."""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path, PurePosixPath
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+
+from core import file_operations as files, jellyfin_api
+from core.config import JellycacheError, Settings
+from core.jellyfin_api import Jellyfin
+
+
+def key(n):
+    return f"{n:032x}"
+
+
+class LocalStorage(files.Storage):
+    """Simulate the merged view; the rest uses real local file operations."""
+
+    def __init__(self, base):
+        self.share = base / "merged"
+        self.pool = self.pool_mount = base / "pool"
+        self.disks = {"disk1": base / "disk1"}
+        for path in (self.share, self.pool, *self.disks.values()):
+            path.mkdir()
+
+    def assert_visible(self, rel, expected):
+        pool = files.signature(self.pool / rel)
+        array = files.signature(self.disks["disk1"] / rel)
+        self.assert_signature(pool or array, expected)
+
+    @staticmethod
+    def assert_signature(actual, expected):
+        if actual is None or actual[1:] != expected[1:]:
+            raise JellycacheError("File would be missing from the merged share")
+
+
+class IntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                fixture = self.server.fixture
+                url = urlsplit(self.path)
+                query = parse_qs(url.query)
+                if 'Token="fake-key"' not in self.headers.get("Authorization", ""):
+                    self.send_error(401)
+                    return
+                fixture.calls.append((url.path, query))
+                if url.path == "/jellyfin/Shows/NextUp":
+                    items = [fixture.episodes[i] for i in fixture.next_up]
+                    start = int(query["startIndex"][0])
+                    limit = int(query["limit"][0])
+                    payload = {"Items": items[start:start + limit], "TotalRecordCount": len(items)}
+                elif url.path.endswith("/Episodes"):
+                    if fixture.fail_episodes:
+                        self.send_error(503)
+                        return
+                    series = url.path.split("/")[-2]
+                    listing = [item for item in fixture.episodes if item["SeriesId"] == series]
+                    start = next((i for i, item in enumerate(listing)
+                                  if item["Id"] == query["startItemId"][0]), len(listing))
+                    limit = int(query["limit"][0])
+                    payload = {"Items": listing[start:start + limit], "TotalRecordCount": len(listing) - start}
+                elif url.path == "/jellyfin/Sessions":
+                    if fixture.fail_sessions:
+                        self.send_error(503)
+                        return
+                    payload = fixture.sessions
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.storage = LocalStorage(self.base)
+        self.settings = Settings(f"http://127.0.0.1:{self.server.server_port}/jellyfin", key(21),
+                                    PurePosixPath("/data/media"), self.storage.share,
+                                    self.storage.pool, self.base / "state", 1)
+        self.api = Jellyfin(self.settings, "fake-key")
+        self.server.fixture = self
+        self.calls, self.episodes, self.sessions = [], [], []
+        self.fail_episodes = self.fail_sessions = False
+        self.next_up = [0]
+        for i, (show, number) in enumerate((("A", "S01E09"), ("A", "S01E10"), ("A", "S02E01"),
+                                            ("A", "S02E02"), ("A", "S02E03"), ("A", "S02E04"),
+                                            ("B", "S01E01"), ("B", "S01E02"))):
+            season = number[:3]
+            name = f"TV/{show}/{season}/{number}.mkv"
+            self.episodes.append({"Id": key(i + 1), "SeriesId": key(11 if show == "A" else 12),
+                                  "Type": "Episode", "Path": f"/data/media/{name}"})
+            path = self.storage.disks["disk1"] / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"video {i}".encode())
+
+    def rel(self, index):
+        return self.api.media_path(self.episodes[index]["Path"])
+
+    def run_job(self, apply=True, series=None):
+        if apply:
+            self.settings.state_dir.mkdir(exist_ok=True)
+        journal = files.Journal(self.settings)
+        job = files.CacheRun(self.settings, self.storage, journal, self.api,
+                          apply, series, mover_check=lambda: None)
+        desired = self.api.desired(series)
+        if desired is not None:
+            job.run(desired, self.api.playback())
+        return job
+
+    def test_window_starts_at_next_up_and_uses_jellyfin_order_across_seasons(self):
+        self.next_up = [0, 6]
+        with patch.object(jellyfin_api, "PAGE", 1):
+            desired = self.api.desired()
+        self.assertEqual(list(desired), [self.rel(i) for i in (0, 1, 2, 3, 4, 6, 7)])
+        self.assertEqual(list(self.api.desired(key(12))), [self.rel(6), self.rel(7)])
+        next_calls = [query for path, query in self.calls if path.endswith("/NextUp")]
+        self.assertEqual([q["startIndex"] for q in next_calls[:2]], [["0"], ["1"]])
+        self.assertTrue(all(q["userId"] == [self.settings.user_id] for q in next_calls))
+
+    def test_alternate_version_uses_next_up_file_and_four_successors(self):
+        anchor = {**self.episodes[0], "Id": key(321), "ParentIndexNumber": 1, "IndexNumber": 9}
+        canonical = {**self.episodes[0], "ParentIndexNumber": 1, "IndexNumber": 9}
+        listing = [canonical, *self.episodes[1:6]]
+        with patch.object(self.api, "get", side_effect=[
+            {"Items": [anchor], "TotalRecordCount": 1},
+            {"Items": [], "TotalRecordCount": 0},
+            {"Items": listing, "TotalRecordCount": 6},
+        ]):
+            desired = self.api.desired()
+        self.assertEqual(list(desired), [self.rel(i) for i in range(5)])
+        self.assertEqual(desired[self.rel(0)].id, anchor["Id"])
+
+    def test_preexisting_pool_episode_is_excluded_then_released(self):
+        self.next_up = [6]
+        path = self.storage.pool / self.rel(6)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"existing file")
+        self.run_job()
+        journal = files.Journal(self.settings)
+        self.assertIn(str(path), journal.exclusions.read_text().splitlines())
+        self.assertNotIn(self.rel(6), journal.entries)
+        self.next_up = []
+        self.run_job()
+        self.assertEqual(path.read_bytes(), b"existing file")
+        self.assertNotIn(str(path), journal.exclusions.read_text().splitlines())
+
+    def test_preview_does_not_move_or_create_state(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.run_job(apply=False)
+        self.assertEqual(output.getvalue().count("WOULD CACHE:"), 5)
+        self.assertFalse(self.settings.state_dir.exists())
+        self.assertFalse(list(self.storage.pool.rglob("*")))
+        self.assertTrue((self.storage.disks["disk1"] / self.rel(0)).is_file())
+
+    def test_window_advances_and_leaves_unmanaged_pool_files_alone(self):
+        rel = self.rel(0)
+        source, backup, cache = self.storage.paths(rel, "disk1")
+        old_bytes = source.read_bytes()
+        unmanaged = self.storage.pool / self.rel(7)
+        unmanaged.parent.mkdir(parents=True)
+        unmanaged.write_bytes(b"unmanaged")
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertFalse(source.exists())
+        self.assertEqual(backup.name, source.name + ".jellycache")
+        self.assertEqual(backup.read_bytes(), old_bytes)
+        self.assertEqual(cache.read_bytes(), old_bytes)
+        self.assertIn(str(cache), files.Journal(self.settings).exclusions.read_text().splitlines())
+        self.next_up = [1]
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), old_bytes)
+        self.assertFalse(backup.exists())
+        self.assertFalse(cache.exists())
+        self.assertTrue((self.storage.pool / self.rel(5)).is_file())
+        self.assertEqual(unmanaged.read_bytes(), b"unmanaged")
+        journal = files.Journal(self.settings)
+        self.assertNotIn(str(cache), journal.exclusions.read_text().splitlines())
+        self.assertEqual(len(journal.entries), 5)
+
+    def test_playing_series_blocks_restore_but_not_prefetch(self):
+        self.assertEqual(self.run_job().errors, 0)
+        self.next_up = [1]
+        self.sessions = [{"NowPlayingItem": {**self.episodes[0], "Path": None}}]
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertTrue((self.storage.pool / self.rel(0)).exists())
+        self.assertTrue((self.storage.pool / self.rel(5)).exists())
+
+    def test_unavailable_jellyfin_does_not_restore(self):
+        self.run_job()
+        self.next_up = [1]
+        self.fail_sessions = True
+        with self.assertRaisesRegex(JellycacheError, "HTTP 503"):
+            self.run_job()
+        self.fail_sessions = False
+        self.fail_episodes = True
+        with self.assertRaisesRegex(JellycacheError, "HTTP 503"):
+            self.run_job()
+        self.assertTrue((self.storage.pool / self.rel(0)).exists())
+
+    def test_changed_copy_is_never_discarded(self):
+        self.run_job()
+        source, backup, cache = self.storage.paths(self.rel(0), "disk1")
+        cache.write_bytes(b"changed video")
+        self.next_up = [1]
+        self.assertEqual(self.run_job().errors, 1)
+        self.assertEqual(cache.read_bytes(), b"changed video")
+        self.assertTrue(backup.exists())
+        self.assertFalse(source.exists())
+
+    def test_recovers_when_interrupted_after_array_rename(self):
+        _, backup, cache = self.storage.paths(self.rel(0), "disk1")
+        actual = files.rename_new
+
+        def interrupt(src, dst):
+            actual(src, dst)
+            if dst == backup:
+                raise KeyboardInterrupt
+
+        with patch.object(files, "rename_new", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_job()
+        self.assertTrue(backup.exists())
+        self.assertTrue(cache.exists())
+        self.assertEqual(files.Journal(self.settings).entries[self.rel(0)]["phase"], "caching")
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(files.Journal(self.settings).entries[self.rel(0)]["phase"], "cached")
+
+    def test_recovers_when_interrupted_after_restoring_the_array_name(self):
+        self.run_job()
+        self.next_up = [1]
+        source, backup, cache = self.storage.paths(self.rel(0), "disk1")
+        actual = files.rename_new
+
+        def interrupt(src, dst):
+            actual(src, dst)
+            if src == backup:
+                raise KeyboardInterrupt
+
+        with patch.object(files, "rename_new", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_job()
+        self.assertTrue(source.exists())
+        self.assertTrue(cache.exists())
+        self.assertEqual(files.Journal(self.settings).entries[self.rel(0)]["phase"], "restoring")
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertTrue(source.exists())
+        self.assertFalse(cache.exists())
+        self.assertNotIn(self.rel(0), files.Journal(self.settings).entries)
+
+    def test_existing_array_file_is_not_overwritten(self):
+        self.run_job()
+        source, backup, cache = self.storage.paths(self.rel(0), "disk1")
+        source.write_bytes(b"new version")
+        self.next_up = [1]
+        self.assertEqual(self.run_job().errors, 1)
+        self.assertEqual(source.read_bytes(), b"new version")
+        self.assertTrue(backup.exists())
+        self.assertTrue(cache.exists())
+
+    def test_storage_rejects_traversal_and_symlink(self):
+        with self.assertRaises(JellycacheError):
+            self.api.media_path("/data/media/../Episode.mkv")
+        (self.storage.pool / "TV").symlink_to(self.base)
+        self.assertEqual(self.run_job().errors, 5)
+        self.assertFalse(list(self.base.glob("A/**/*")))
+
+    def test_rename_cannot_replace_existing_destination(self):
+        src, dst = self.base / "src", self.base / "dst"
+        src.write_text("source")
+        dst.write_text("destination")
+        with self.assertRaises(FileExistsError):
+            files.rename_new(src, dst)
+        self.assertEqual(src.read_text(), "source")
+        self.assertEqual(dst.read_text(), "destination")
+
+
+if __name__ == "__main__":
+    unittest.main()

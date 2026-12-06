@@ -1,24 +1,8 @@
-"""Tests for empty-folder cleanup after cache files are removed (issue #196).
-
-Reported upstream: evicting files manually from the Cached Files page left the
-movie / show / season folders behind on the cache drive. Only the normal
-move-to-array path cleaned up; both eviction paths deleted the file and stopped.
-
-Covers the shared helpers in core.system_utils plus the boundary resolution that
-keeps a multi-pool setup (/mnt/cache + /mnt/ssd_cache) from being skipped.
-"""
-
-import os
-import sys
-from unittest.mock import MagicMock
+"""Empty-folder cleanup after restoring managed cache files."""
 
 import pytest
 
-sys.modules['fcntl'] = MagicMock()
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from core.system_utils import cleanup_empty_parent_folders, resolve_cache_boundary
+from core.system_utils import cleanup_empty_parent_folders
 
 
 @pytest.fixture
@@ -128,55 +112,3 @@ class TestCleanupEmptyParentFolders:
     def test_missing_arguments_are_safe(self):
         assert cleanup_empty_parent_folders("", "/mnt/cache") == 0
         assert cleanup_empty_parent_folders("/mnt/cache/x.mkv", "") == 0
-
-
-class TestResolveCacheBoundary:
-    """Pick the cache root a file belongs to, across multi-pool setups."""
-
-    MAPPINGS = [
-        {"cache_path": "/mnt/cache/data/media", "enabled": True},
-        {"cache_path": "/mnt/ssd_cache/data/media", "enabled": True},
-        {"cache_path": "/mnt/old_cache/data", "enabled": False},
-    ]
-
-    def test_matches_the_owning_mapping(self):
-        boundary = resolve_cache_boundary(
-            "/mnt/ssd_cache/data/media/movies/Film (2020)/Film.mkv", self.MAPPINGS
-        )
-        assert boundary == os.path.normpath("/mnt/ssd_cache/data/media")
-
-    def test_secondary_pool_is_not_bounded_by_primary(self):
-        """The bug this guards: one global cache_dir skips other pools entirely."""
-        boundary = resolve_cache_boundary(
-            "/mnt/ssd_cache/data/media/movies/Film.mkv",
-            self.MAPPINGS,
-            fallback_dir="/mnt/cache",
-        )
-        assert boundary == os.path.normpath("/mnt/ssd_cache/data/media")
-
-    def test_longest_match_wins(self):
-        mappings = [
-            {"cache_path": "/mnt/cache", "enabled": True},
-            {"cache_path": "/mnt/cache/data/media", "enabled": True},
-        ]
-        boundary = resolve_cache_boundary("/mnt/cache/data/media/movies/F.mkv", mappings)
-        assert boundary == os.path.normpath("/mnt/cache/data/media")
-
-    def test_disabled_mapping_is_ignored(self):
-        boundary = resolve_cache_boundary("/mnt/old_cache/data/movies/F.mkv", self.MAPPINGS)
-        assert boundary is None
-
-    def test_falls_back_to_cache_dir(self):
-        boundary = resolve_cache_boundary(
-            "/mnt/cache/Movies/F.mkv", [], fallback_dir="/mnt/cache"
-        )
-        assert boundary == os.path.normpath("/mnt/cache")
-
-    def test_returns_none_when_nothing_contains_the_file(self):
-        boundary = resolve_cache_boundary(
-            "/mnt/somewhere_else/F.mkv", self.MAPPINGS, fallback_dir="/mnt/cache"
-        )
-        assert boundary is None
-
-    def test_no_boundary_for_empty_path(self):
-        assert resolve_cache_boundary("", self.MAPPINGS) is None

@@ -1,0 +1,10 @@
+{
+  "jellyfin_url": "http://unraid.local:8096",
+  "jellyfin_user_id": "00000000000000000000000000000000",
+  "jellyfin_media_root": "/data/media",
+  "share_root": "/mnt/user/data/media",
+  "pool_root": "/mnt/cache/data/media",
+  "state_dir": "/config/state",
+  "min_free_gib": 10,
+  "scheduled_apply": false
+}

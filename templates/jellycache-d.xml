@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>jellycache-d</Name>
+  <Repository>jellycache-d:local</Repository>
+  <Project>https://github.com/Mathmxp/JellyCache-D</Project>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Overview>Keep each Jellyfin Next Up episode and its following four episodes on NVMe. Generate the disk bindings with install-unraid.sh on the Unraid host.</Overview>
+  <Category>MediaApp:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:5757]/</WebUI>
+  <Config Name="Dashboard" Target="5757" Default="5757" Mode="tcp" Type="Port" Display="always" Required="true">5757</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/jellycache-d" Mode="rw" Type="Path" Display="always" Required="true">/mnt/user/appdata/jellycache-d</Config>
+  <Config Name="Host mounts" Target="/mnt" Default="/mnt" Mode="ro,slave" Type="Path" Display="always" Required="true">/mnt</Config>
+  <Config Name="NVMe pool" Target="/mnt/cache" Default="/mnt/cache" Mode="rw" Type="Path" Display="always" Required="true">/mnt/cache</Config>
+  <Config Name="Host process information" Target="/host/proc" Default="/proc" Mode="ro" Type="Path" Display="always" Required="true">/proc</Config>
+  <Config Name="Host proc path" Target="JELLYCACHE_HOST_PROC" Default="/host/proc" Type="Variable" Display="advanced" Required="true">/host/proc</Config>
+  <Config Name="Jellyfin API key" Target="JELLYFIN_API_KEY" Type="Variable" Mask="true" Display="always" Required="true"></Config>
+  <Config Name="Dashboard password" Target="JELLYCACHE_PASSWORD" Type="Variable" Mask="true" Display="always" Required="true"></Config>
+</Container>
