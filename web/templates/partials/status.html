@@ -1,0 +1,19 @@
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<section class="card">
+  <div class="card-header"><h2>Cache runs</h2></div>
+  <div class="card-body">
+  {% if state.mode %}<p>Running {{ state.mode }}…</p>
+  {% elif state.last %}<p>Last {{ state.last.action }} {{ 'completed' if state.last.code == 0 else 'reported errors' }} · <time>{{ state.last.time }}</time></p>
+  {% else %}<p>No runs recorded.</p>{% endif %}
+  {% if config %}<p>Scheduled {{ 'apply' if config.get('scheduled_apply') else 'preview' }} every {{ interval }} minutes.</p>
+  <div class="actions">{% for mode,label in [('preview','Preview'),('apply','Apply now'),('restore','Restore all')] %}
+    <form method="post" action="/run/{{ mode }}"><input type="hidden" name="token" value="{{ token }}">
+      <button class="btn {{ 'btn-primary' if mode == 'preview' else 'btn-secondary' }}" {% if state.mode or error or not has_key %}disabled{% endif %}>{{ label }}</button>
+    </form>{% endfor %}</div>{% endif %}
+  {% if state.lines %}<pre>{{ state.lines | join('\n') }}</pre>{% endif %}
+  </div>
+</section>
+<section class="card"><div class="card-header"><h2>Managed episodes ({{ entries|length }})</h2></div>
+<div class="card-body">{% if entries %}<div class="table-wrap"><table><thead><tr><th>Episode file</th><th>Array disk</th><th>State</th><th>Size</th></tr></thead><tbody>
+{% for path, entry in entries.items() %}<tr><td>{{ path }}</td><td>{{ entry.disk }}</td><td>{{ entry.phase }}</td><td>{{ entry.source[1]|filesize }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p>No managed episodes.</p>{% endif %}</div></section>
