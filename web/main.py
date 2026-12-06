@@ -21,7 +21,7 @@ from web.services.scheduler_service import INTERVAL_MINUTES, Service
 WEB = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=WEB / "templates")
 templates.env.filters["filesize"] = format_bytes
-PAGES = {"/": "Dashboard", "/cache": "Cached files", "/logs": "Logs", "/settings": "Settings"}
+PAGES = {"/": "Dashboard", "/cache": "Cached files", "/settings": "Settings", "/logs": "Logs"}
 SUBTITLES = {"Dashboard": "Jellyfin cache overview", "Cached files": "Episodes managed on your NVMe pool",
              "Logs": "Latest worker output", "Settings": "Single-user Next Up caching"}
 basic = HTTPBasic(realm="JellyCache-D")

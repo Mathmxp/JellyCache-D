@@ -13,13 +13,13 @@
   <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="34" height="34"> JellyCache-D</a>
   <nav aria-label="Main navigation">
   {% for path, label in pages.items() %}
-    <a href="{{ path }}" {% if title == label %}aria-current="page"{% endif %}>{{ label }}</a>
+    <a href="{{ path }}" {% if title == label %}aria-current="page"{% endif %}><span class="nav-icon i-{{ path.strip('/') or 'dashboard' }}" aria-hidden="true"></span>{{ label }}</a>
   {% endfor %}
   </nav>
   <div class="sidebar-foot"><span class="dot"></span>{{ 'Media writes enabled' if writable else 'Read-only trial' }}</div>
 </aside>
 <main id="main">
-  <header class="page-header"><div class="page-title"><div class="page-icon" aria-hidden="true">▦</div><div>
+  <header class="page-header"><div class="page-title"><div class="page-icon i-{{ request.url.path.strip('/') or 'dashboard' }}" aria-hidden="true"></div><div>
     <h1>{{ title }}</h1><p>{{ subtitle }}</p></div></div>
     {% if title == 'Dashboard' %}<a class="btn btn-secondary" href="/settings">Settings</a>{% endif %}
   </header>
