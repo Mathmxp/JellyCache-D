@@ -28,8 +28,10 @@ def test_compose_uses_only_mounted_numbered_disks_in_numeric_order():
                             cwd=ROOT, input=info, text=True, capture_output=True, check=True)
     service = json.loads(output.stdout)["services"]["jellycache"]
     assert service["environment"][INVENTORY] == "disk3,disk10"
-    assert service["volumes"] == [
-        {"type": "bind", "source": p, "target": p, "read_only": False, "bind": {"create_host_path": False}}
+    assert service["environment"]["JELLYCACHE_WRITE_MODE"] == "preview"
+    assert all(v["read_only"] for v in service["volumes"])
+    assert service["volumes"][:-1] == [
+        {"type": "bind", "source": p, "target": p, "read_only": True, "bind": {"create_host_path": False}}
         for p in ("/mnt/disk3", "/mnt/disk10")
     ]
 
@@ -59,7 +61,7 @@ def test_template_refresh_preserves_gui_settings(tmp_path):
     assert refreshed.findtext(f"./Config[@Target='{INVENTORY}']") == "disk2,disk4"
     for disk in new_disks:
         node = refreshed.find(f"./Config[@Target='{disk}']")
-        assert node.text == str(disk) and node.get("Mode") == "rw"
+        assert node.text == str(disk) and node.get("Mode") == "ro"
 
 
 def test_new_disk_detected_even_when_container_cannot_see_it(tmp_path):

@@ -273,6 +273,66 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(cache.exists())
         self.assertNotIn(self.rel(0), files.Journal(self.settings).entries)
 
+    def test_same_size_corruption_with_original_mtime_keeps_both_files(self):
+        self.run_job()
+        source, backup, cache = self.storage.paths(self.rel(0), "disk1")
+        original = cache.read_bytes()
+        stamp = backup.stat()
+        backup.write_bytes(b"X" * len(original))
+        os.utime(backup, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.next_up = [1]
+        self.assertEqual(self.run_job().errors, 1)
+        self.assertEqual(cache.read_bytes(), original)
+        self.assertEqual(source.read_bytes(), b"X" * len(original))
+        self.assertIn(self.rel(0), files.Journal(self.settings).entries)
+
+    def test_interrupted_after_hiding_cache_copy_resumes_verification(self):
+        self.run_job()
+        self.next_up = []
+        source, _, cache = self.storage.paths(self.rel(0), "disk1")
+        expected = cache.read_bytes()
+        actual = files.rename_new
+        def interrupt(src, dst):
+            actual(src, dst)
+            if src == cache:
+                raise KeyboardInterrupt
+        with patch.object(files, "rename_new", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_job()
+        self.assertEqual(source.read_bytes(), expected)
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), expected)
+        self.assertFalse(files.Journal(self.settings).entries)
+
+    def test_missing_pool_file_recovered_from_recorded_digest(self):
+        self.run_job()
+        source, _, cache = self.storage.paths(self.rel(0), "disk1")
+        expected = cache.read_bytes()
+        cache.unlink()
+        self.next_up = []
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), expected)
+
+    def test_journal_failure_stops_before_touching_media(self):
+        with patch.object(files, "atomic_write", side_effect=OSError("disk full")):
+            with self.assertRaises(files.JournalWriteError):
+                self.run_job()
+        self.assertFalse(list(self.storage.pool.rglob("*")))
+        self.assertFalse(list(self.storage.disks["disk1"].rglob("*.jellycache")))
+
+    def test_recovers_an_interrupted_partial_copy(self):
+        source, _, _ = self.storage.paths(self.rel(0), "disk1")
+        expected = source.read_bytes()
+        def interrupt(src, stage, target, signature):
+            target.write(b"partial")
+            raise KeyboardInterrupt
+        with patch.object(files, "copy_verified", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_job()
+        self.assertEqual(source.read_bytes(), expected)
+        self.assertEqual(self.run_job().errors, 0)
+        self.next_up = []
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), expected)
+
     def test_existing_array_file_is_not_overwritten(self):
         self.run_job()
         source, backup, cache = self.storage.paths(self.rel(0), "disk1")

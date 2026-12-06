@@ -3,10 +3,12 @@
 set -euo pipefail
 
 mode=${1:-compose}
-if [[ $# -gt 1 || ( $mode != compose && $mode != template ) ]]; then
-    echo "Usage: bash install-unraid.sh [compose|template]" >&2
+if [[ $# -gt 2 || ( $mode != compose && $mode != template ) || ( $# -eq 2 && $2 != --enable-writes ) ]]; then
+    echo "Usage: bash install-unraid.sh [compose|template] [--enable-writes]" >&2
     exit 2
 fi
+write_args=()
+if [[ $# -eq 2 ]]; then write_args+=(--enable-writes); fi
 cd "$(dirname "$0")"
 repo=$(pwd -P)
 if [[ ! -r /proc/self/mountinfo ]]; then
@@ -37,7 +39,7 @@ trap 'rm -f -- "$staged"' EXIT
 # Redirect on the host. A container's own mountinfo describes a different namespace.
 docker run --rm -i --read-only --network none \
     --mount "type=bind,source=$input,target=/template.xml,readonly" \
-    jellycache-d:local python -m core.unraid_install "$mode" --template /template.xml \
+    jellycache-d:local python -m core.unraid_install "$mode" --template /template.xml "${write_args[@]}" \
     </proc/self/mountinfo >"$staged"
 if [[ $mode == compose ]]; then
     "${compose[@]}" -f "$staged" config --quiet

@@ -2,27 +2,32 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>JellyCache-D</title>
+  <title>{{ title }} · JellyCache-D</title>
   <link rel="icon" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/css/dashboard.css">
-  <script defer src="/static/js/vendor/htmx.min.js"></script>
+  <script defer src="/static/js/dashboard.js"></script>
 </head>
-<body><main>
-<header class="page-header"><div class="page-title"><img src="/static/favicon.svg" width="46" height="46" alt="">
-  <div><h1>JellyCache-D</h1><p>Jellyfin Next Up · Unraid episode cache</p></div></div></header>
-{% if not has_key %}<p role="alert">Set JELLYFIN_API_KEY in the container environment and recreate the container to connect to Jellyfin.</p>{% endif %}
-<div hx-get="/status" hx-trigger="every 5s" hx-swap="innerHTML">{% include "partials/status.html" %}</div>
-<details class="card" {% if not config %}open{% endif %}><summary class="card-header">Settings</summary>
-<form method="post" action="/settings" class="card-body settings">
-  <input type="hidden" name="token" value="{{ token }}">
-  {% for name, label, default in [('jellyfin_url','Jellyfin server URL',''),('jellyfin_user_id','Jellyfin user ID',''),
-    ('jellyfin_media_root','Media path inside Jellyfin','/data/media'),('share_root','Merged Unraid media path','/mnt/user/data/media'),
-    ('pool_root','NVMe media path','/mnt/cache/data/media'),('min_free_gib','Keep free on NVMe (GiB)',10)] %}
-    <label>{{ label }}<input required name="{{ name }}" value="{{ config.get(name, default) }}"
-       {% if name == 'jellyfin_url' %}type="url" placeholder="http://tower:8096"{% elif name == 'min_free_gib' %}type="number" min="1"{% endif %}></label>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<aside class="sidebar">
+  <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="34" height="34"> JellyCache-D</a>
+  <nav aria-label="Main navigation">
+  {% for path, label in pages.items() %}
+    <a href="{{ path }}" {% if title == label %}aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
-  <label class="checkbox"><input type="checkbox" name="scheduled_apply" value="true" {% if config.get('scheduled_apply') %}checked{% endif %}> Apply file changes every {{ interval }} minutes</label>
-  <p>With this box cleared, scheduled runs preview the five-episode window.</p>
-  <button class="btn btn-primary">Save settings</button>
-</form></details>
-</main></body></html>
+  </nav>
+  <div class="sidebar-foot"><span class="dot"></span>{{ 'Media writes enabled' if writable else 'Read-only trial' }}</div>
+</aside>
+<main id="main">
+  <header class="page-header"><div class="page-title"><div class="page-icon" aria-hidden="true">▦</div><div>
+    <h1>{{ title }}</h1><p>{{ subtitle }}</p></div></div>
+    {% if title == 'Dashboard' %}<a class="btn btn-secondary" href="/settings">Settings</a>{% endif %}
+  </header>
+  {% if not has_key %}<p role="alert">Add the Jellyfin API key in the container settings to connect.</p>{% endif %}
+  {% if title == 'Settings' %}
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}{% include "partials/settings.html" %}
+  {% else %}
+    <div id="status" data-view="{{ title }}">{% include "partials/status.html" %}</div>
+  {% endif %}
+</main>
+</body></html>

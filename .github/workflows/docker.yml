@@ -31,7 +31,9 @@ jobs:
           bash install-unraid.sh
           curl --retry 20 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:5757/api/health
           curl -fsS -u admin:ci-local http://127.0.0.1:5757/ | grep -q 'JellyCache-D'
-          docker exec jellycache-d test -w /mnt/disk3
+          if docker exec jellycache-d touch /mnt/disk3/preview-write-test; then exit 1; fi
+          docker exec jellycache-d test ! -e /host/proc/1
+          docker exec jellycache-d test ! -e /var/run/docker.sock
           sudo mkdir -p /mnt/disk5
           sudo mount -t tmpfs tmpfs /mnt/disk5
           cp docs/config.example.json /tmp/ci-config.json
@@ -39,7 +41,7 @@ jobs:
           if docker exec jellycache-d python jellycache.py --config /config/ci-config.json > /tmp/ci-preview.log 2>&1; then exit 1; fi
           cat /tmp/ci-preview.log
           grep -F 'New array disks need writable mappings: /mnt/disk5' /tmp/ci-preview.log
-          bash install-unraid.sh
+          bash install-unraid.sh compose --enable-writes
           docker exec jellycache-d python -c "import os; assert os.environ['JELLYCACHE_ARRAY_DISKS'] == 'disk3,disk5'"
           docker exec jellycache-d test -w /mnt/disk5
           docker exec jellycache-d python -c "from pathlib import Path; from core.config import Settings; from core.file_operations import Storage; assert set(Storage(Settings.load(Path('/config/ci-config.json'))).disks) == {'disk3', 'disk5'}"

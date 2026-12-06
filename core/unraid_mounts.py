@@ -23,16 +23,21 @@ def array_mounts(lines):
     return dict(sorted(mounts.items(), key=lambda item: int(item[0].name[4:])))
 
 
-def validate_array_bindings(visible, host_proc, configured):
+def validate_array_bindings(visible, host_proc, configured, mountinfo=None):
     """Stop before media I/O if the running container has stale disk bindings."""
     visible = set(visible)
+    host = None
     try:
-        with (host_proc / "1/mountinfo").open() as source:
-            host = array_mounts(source)
+        if mountinfo or host_proc:
+            source_path = Path(mountinfo) if mountinfo else host_proc / "1/mountinfo"
+            with source_path.open() as source:
+                host = array_mounts(source)
     except PermissionError:
+        if mountinfo:
+            raise JellycacheError("Cannot verify the host array mount inventory")
         # Some kernels restrict access to PID 1's mountinfo. The recursive
         # slave bind of /mnt still exposes host mount events to this container.
-        host = None
+        pass
 
     actual = set(host) if host is not None else visible
     if configured is not None:

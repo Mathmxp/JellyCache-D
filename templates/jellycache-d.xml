@@ -5,15 +5,17 @@
   <Project>https://github.com/Mathmxp/JellyCache-D</Project>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
+  <Support>https://github.com/Mathmxp/JellyCache-D/issues</Support>
+  <Description>Preview the next five Jellyfin episodes per series on your Unraid NVMe pool.</Description>
   <Overview>Keep each Jellyfin Next Up episode and its following four episodes on NVMe. Generate the disk bindings with install-unraid.sh on the Unraid host.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:5757]/</WebUI>
   <Config Name="Dashboard" Target="5757" Default="5757" Mode="tcp" Type="Port" Display="always" Required="true">5757</Config>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/jellycache-d" Mode="rw" Type="Path" Display="always" Required="true">/mnt/user/appdata/jellycache-d</Config>
-  <Config Name="Host mounts" Target="/mnt" Default="/mnt" Mode="ro,slave" Type="Path" Display="always" Required="true">/mnt</Config>
-  <Config Name="NVMe pool" Target="/mnt/cache" Default="/mnt/cache" Mode="rw" Type="Path" Display="always" Required="true">/mnt/cache</Config>
-  <Config Name="Host process information" Target="/host/proc" Default="/proc" Mode="ro" Type="Path" Display="always" Required="true">/proc</Config>
-  <Config Name="Host proc path" Target="JELLYCACHE_HOST_PROC" Default="/host/proc" Type="Variable" Display="advanced" Required="true">/host/proc</Config>
-  <Config Name="Jellyfin API key" Target="JELLYFIN_API_KEY" Type="Variable" Mask="true" Display="always" Required="true"></Config>
-  <Config Name="Dashboard password" Target="JELLYCACHE_PASSWORD" Type="Variable" Mask="true" Display="always" Required="true"></Config>
+  <Config Name="Merged shares" Target="/mnt/user" Default="/mnt/user" Mode="ro" Type="Path" Display="always" Required="true">/mnt/user</Config>
+  <Config Name="Array mount table" Target="/host-mountinfo" Default="/proc/1/mountinfo" Mode="ro" Type="Path" Display="advanced" Required="true">/proc/1/mountinfo</Config>
+  <Config Name="Mount inventory path" Target="JELLYCACHE_MOUNTINFO" Default="/host-mountinfo" Type="Variable" Display="advanced" Required="true">/host-mountinfo</Config>
+  <Config Name="NVMe pool" Target="/mnt/cache" Default="/mnt/cache" Mode="ro" Type="Path" Display="always" Required="true">/mnt/cache</Config>
+  <Config Name="Jellyfin API key" Description="Create a dedicated key in the Jellyfin administration dashboard." Target="JELLYFIN_API_KEY" Type="Variable" Mask="true" Display="always" Required="true"></Config>
+  <Config Name="Dashboard password" Description="Sign in as admin with this password." Target="JELLYCACHE_PASSWORD" Type="Variable" Mask="true" Display="always" Required="true"></Config>
 </Container>

@@ -7,24 +7,26 @@ services:
     container_name: jellycache-d
     init: true
     restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
     ports:
       - "5757:5757"
     environment:
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:?Set your Jellyfin API key}
+      JELLYCACHE_MOUNTINFO: /host-mountinfo
       JELLYCACHE_PASSWORD: ${JELLYCACHE_PASSWORD:?Set a local dashboard password}
-      JELLYCACHE_HOST_PROC: /host/proc
     volumes:
       - /mnt/user/appdata/jellycache-d:/config
       - type: bind
-        source: /proc
-        target: /host/proc
+        source: /proc/1/mountinfo
+        target: /host-mountinfo
         read_only: true
+        bind: {create_host_path: false}
       - type: bind
-        source: /mnt
-        target: /mnt
+        source: /mnt/user
+        target: /mnt/user
         read_only: true
-        bind: {create_host_path: false, propagation: rslave}
-      - type: bind
-        source: /mnt/${JELLYCACHE_POOL:-cache}
-        target: /mnt/${JELLYCACHE_POOL:-cache}
         bind: {create_host_path: false}

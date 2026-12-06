@@ -1,3 +1,4 @@
+import os
 import json
 import re
 import urllib.parse
@@ -84,3 +85,9 @@ class Settings:
     def identity(self):
         return [self.url, self.user_id, str(self.jellyfin_root),
                 str(self.share_root), str(self.pool_root)]
+
+
+def media_writes_enabled():
+    # A standalone host CLI is opt-in via --apply. Container images default
+    # to preview, with read-only mounts as a separate kernel-enforced boundary.
+    return os.environ.get("JELLYCACHE_WRITE_MODE", "apply") == "apply"

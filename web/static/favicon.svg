@@ -1,14 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Background circle -->
-  <circle cx="256" cy="256" r="240" fill="#1f1f1f" stroke="#38b5d8" stroke-width="24"/>
+  <defs><linearGradient id="accent"><stop stop-color="#aa5cc3"/><stop offset="1" stop-color="#00a4dc"/></linearGradient></defs>
+  <circle cx="256" cy="256" r="240" fill="#1f1f1f" stroke="url(#accent)" stroke-width="24"/>
 
   <!-- Cache/storage drive icon -->
-  <rect x="128" y="176" width="256" height="160" rx="32" fill="none" stroke="#38b5d8" stroke-width="24"/>
+  <rect x="128" y="176" width="256" height="160" rx="32" fill="none" stroke="url(#accent)" stroke-width="24"/>
 
   <!-- Drive indicator light -->
-  <circle cx="192" cy="256" r="24" fill="#38b5d8"/>
+  <circle cx="192" cy="256" r="24" fill="url(#accent)"/>
 
   <!-- Speed lines (caching indicator) -->
-  <line x1="256" y1="224" x2="352" y2="224" stroke="#38b5d8" stroke-width="24" stroke-linecap="round"/>
-  <line x1="256" y1="288" x2="320" y2="288" stroke="#38b5d8" stroke-width="24" stroke-linecap="round"/>
+  <line x1="256" y1="224" x2="352" y2="224" stroke="url(#accent)" stroke-width="24" stroke-linecap="round"/>
+  <line x1="256" y1="288" x2="320" y2="288" stroke="url(#accent)" stroke-width="24" stroke-linecap="round"/>
 </svg>
