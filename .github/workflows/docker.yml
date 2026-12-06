@@ -22,8 +22,11 @@ jobs:
       - name: Smoke-test dashboard
         run: |
           docker run -d --name jellycache -e JELLYCACHE_PASSWORD=ci-local -p 127.0.0.1:5757:5757 jellycache-d:test
-          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:5757/api/health
+          curl --retry 20 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:5757/api/health
           curl -fsS -u admin:ci-local http://127.0.0.1:5757/ | grep -q 'JellyCache-D'
+      - name: Show container log on failure
+        if: failure()
+        run: docker logs jellycache
   publish:
     needs: test
     if: github.event_name == 'release'
