@@ -13,7 +13,7 @@
     <form method="post" action="/run/{{ mode }}"><input type="hidden" name="token" value="{{ token }}">
       <button class="btn {{ 'btn-primary' if mode == 'preview' else 'btn-secondary' }}" {% if state.mode or error or not has_key or (mode == 'apply' and not writable) %}disabled{% endif %}>{{ label }}</button>
     </form>{% endfor %}</div>
-  {% if not writable %}<p class="note">Trial mode previews changes with read-only media mounts.</p>{% endif %}
+  {% if not writable %}<p class="note">Preview mode blocks apply and restore operations.</p>{% endif %}
   {% else %}<p>Connect your Jellyfin user to preview the next cache run.</p><a class="btn btn-primary" href="/settings">Set up Jellyfin</a>{% endif %}
 </div></section>
 {% endif %}
@@ -29,7 +29,7 @@
 {% endif %}
 {% if title == 'Cached files' %}
 <section class="card"><div class="card-header"><h2>Managed episodes</h2><span class="pill">{{ entries|length }}</span></div>
-<div class="card-body">{% if entries %}<div class="table-wrap"><table><thead><tr><th>Episode file</th><th>Array disk</th><th>State</th><th>Size</th></tr></thead><tbody>
+<div class="card-body">{% if entries %}<div class="table-wrap"><table><thead><tr><th>Episode file</th><th>Array location</th><th>State</th><th>Size</th></tr></thead><tbody>
 {% for path, entry in entries.items() %}<tr><td>{{ path }}</td><td>{{ entry.disk }}</td><td>{{ entry.phase }}</td><td>{{ entry.source[1]|filesize }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p>No managed episodes.</p>{% endif %}</div></section>
 {% if entries and writable %}<section class="card"><div class="card-header"><h2>Restore to array</h2></div><div class="card-body">

@@ -1,9 +1,9 @@
 services:
   jellycache:
+    image: ghcr.io/mathmxp/jellycache-d:latest
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: jellycache-d:local
     container_name: jellycache-d
     init: true
     restart: unless-stopped
@@ -16,17 +16,25 @@ services:
       - "5757:5757"
     environment:
       JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:?Set your Jellyfin API key}
-      JELLYCACHE_MOUNTINFO: /host-mountinfo
       JELLYCACHE_PASSWORD: ${JELLYCACHE_PASSWORD:?Set a local dashboard password}
+      JELLYCACHE_HOST_PROC: /host/proc
+      JELLYCACHE_WRITE_MODE: ${JELLYCACHE_WRITE_MODE:-apply}
     volumes:
       - /mnt/user/appdata/jellycache-d:/config
       - type: bind
-        source: /proc/1/mountinfo
-        target: /host-mountinfo
-        read_only: true
+        source: /mnt/user0
+        target: /mnt/user0
+        bind: {create_host_path: false}
+      - type: bind
+        source: /mnt/${JELLYCACHE_POOL:-cache}
+        target: /mnt/${JELLYCACHE_POOL:-cache}
         bind: {create_host_path: false}
       - type: bind
         source: /mnt/user
         target: /mnt/user
         read_only: true
         bind: {create_host_path: false}
+      - type: bind
+        source: /proc
+        target: /host/proc
+        read_only: true

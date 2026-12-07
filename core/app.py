@@ -22,7 +22,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.apply and not media_writes_enabled():
-            raise JellycacheError("Read-only trial. Enable writable media mounts with the installer first.")
+            raise JellycacheError("Media writes are disabled. Set JELLYCACHE_WRITE_MODE to apply in the container settings.")
         settings = Settings.load(args.config)
         series = identifier(args.series_id) if args.series_id else None
         api = Jellyfin(settings, os.environ.get("JELLYFIN_API_KEY"))

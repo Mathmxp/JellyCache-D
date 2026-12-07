@@ -1,21 +1,24 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>jellycache-d</Name>
-  <Repository>jellycache-d:local</Repository>
+  <Repository>ghcr.io/mathmxp/jellycache-d:latest</Repository>
+  <Registry>https://github.com/Mathmxp/JellyCache-D/pkgs/container/jellycache-d</Registry>
   <Project>https://github.com/Mathmxp/JellyCache-D</Project>
+  <Support>https://github.com/Mathmxp/JellyCache-D/issues</Support>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
-  <Support>https://github.com/Mathmxp/JellyCache-D/issues</Support>
-  <Description>Preview the next five Jellyfin episodes per series on your Unraid NVMe pool.</Description>
-  <Overview>Keep each Jellyfin Next Up episode and its following four episodes on NVMe. Generate the disk bindings with install-unraid.sh on the Unraid host.</Overview>
+  <ExtraParams>--read-only --security-opt=no-new-privileges --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m</ExtraParams>
+  <Overview>Keep each Jellyfin Next Up episode and the following four episodes on NVMe. Uses the same array, cache and user-share mounts as PlexCache-D. Scheduled runs preview until enabled in the dashboard. Configure Mover Tuning exclusions before applying media changes.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:5757]/</WebUI>
   <Config Name="Dashboard" Target="5757" Default="5757" Mode="tcp" Type="Port" Display="always" Required="true">5757</Config>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/jellycache-d" Mode="rw" Type="Path" Display="always" Required="true">/mnt/user/appdata/jellycache-d</Config>
-  <Config Name="Merged shares" Target="/mnt/user" Default="/mnt/user" Mode="ro" Type="Path" Display="always" Required="true">/mnt/user</Config>
-  <Config Name="Array mount table" Target="/host-mountinfo" Default="/proc/1/mountinfo" Mode="ro" Type="Path" Display="advanced" Required="true">/proc/1/mountinfo</Config>
-  <Config Name="Mount inventory path" Target="JELLYCACHE_MOUNTINFO" Default="/host-mountinfo" Type="Variable" Display="advanced" Required="true">/host-mountinfo</Config>
-  <Config Name="NVMe pool" Target="/mnt/cache" Default="/mnt/cache" Mode="ro" Type="Path" Display="always" Required="true">/mnt/cache</Config>
+  <Config Name="Array" Target="/mnt/user0" Default="/mnt/user0" Mode="rw" Description="Array-only view used to read originals and rename .jellycache backups." Type="Path" Display="always" Required="true">/mnt/user0</Config>
+  <Config Name="Cache" Target="/mnt/cache" Default="/mnt/cache" Mode="rw" Description="NVMe pool. If renamed, set both host and container paths to /mnt/your-pool." Type="Path" Display="always" Required="true">/mnt/cache</Config>
+  <Config Name="User shares" Target="/mnt/user" Default="/mnt/user" Mode="ro" Type="Path" Display="always" Required="true">/mnt/user</Config>
+  <Config Name="Host process information" Target="/host/proc" Default="/proc" Mode="ro" Type="Path" Display="advanced" Required="true">/proc</Config>
+  <Config Name="Host proc path" Target="JELLYCACHE_HOST_PROC" Default="/host/proc" Type="Variable" Display="advanced" Required="true">/host/proc</Config>
   <Config Name="Jellyfin API key" Description="Create a dedicated key in the Jellyfin administration dashboard." Target="JELLYFIN_API_KEY" Type="Variable" Mask="true" Display="always" Required="true"></Config>
   <Config Name="Dashboard password" Description="Sign in as admin with this password." Target="JELLYCACHE_PASSWORD" Type="Variable" Mask="true" Display="always" Required="true"></Config>
+  <Config Name="Media write access" Target="JELLYCACHE_WRITE_MODE" Default="apply" Description="Use preview to block all apply and restore operations. Scheduled applies are controlled separately in the dashboard." Type="Variable" Display="advanced" Required="true">apply</Config>
 </Container>

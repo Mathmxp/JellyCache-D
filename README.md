@@ -6,11 +6,23 @@ This is a focused fork of [StudioNirin/PlexCache-D](https://github.com/StudioNir
 
 ## Run on Unraid
 
-### First install using the Docker tab
+The container uses PlexCache-D's storage layout. Set the following host paths to the same container paths.
 
-1. From this checkout on the Unraid host, start the array and Docker, then run `bash install-unraid.sh template`. This builds the image and installs [the user template](templates/jellycache-d.xml) with the detected array disks. The trial mounts the disks and pool read-only.
-2. Open **Docker → Add Container**, select **my-jellycache-d**, enter a dedicated Jellyfin API key and a dashboard password, then apply. The pool defaults to `/mnt/cache`. If yours has a different name, set both the container and host pool paths to `/mnt/<your-pool>`.
-3. Open the dashboard on port **5757**, sign in as **admin**, and choose **Set up Jellyfin**. Enter the Jellyfin server URL and the user ID from the user's Jellyfin admin page. Confirm the paths and select **Preview next run**.
+| Mapping | Access | Purpose |
+| --- | --- | --- |
+| `/mnt/user/appdata/jellycache-d` → `/config` | Read/Write | Settings, journal and latest run report |
+| `/mnt/user0` → `/mnt/user0` | Read/Write | Array originals and full `.jellycache` backups |
+| `/mnt/cache` → `/mnt/cache` | Read/Write | NVMe pool |
+| `/mnt/user` → `/mnt/user` | Read Only | Check the merged paths used by Jellyfin |
+| `/proc` → `/host/proc` | Read Only | Detect active Unraid Mover processes |
+
+If your NVMe pool has a different name, set both sides of that mapping to `/mnt/<your-pool>`. Unraid documents `/mnt/user0` as deprecated. This fork deliberately uses it for compatibility with the original project's installation. If it is unavailable, the worker reports the missing mount and stops.
+
+### Install using the Docker tab
+
+1. After publishing a container release, save [templates/jellycache-d.xml](templates/jellycache-d.xml) on Unraid as `/boot/config/plugins/dockerMan/templates-user/my-jellycache-d.xml`. In **Docker → Add Container**, select **my-jellycache-d**.
+2. The Repository field is `ghcr.io/mathmxp/jellycache-d:latest`. Enter a dedicated Jellyfin API key and a dashboard password, check the paths above, and click **Apply**.
+3. Open the dashboard on port **5757**, sign in as **admin**, and open **Settings**. Enter the Jellyfin URL and the user ID from the user's Jellyfin admin page. Confirm the three media paths and select **Preview next run**.
 
    | Setting | Example |
    | --- | --- |
@@ -21,24 +33,24 @@ This is a focused fork of [StudioNirin/PlexCache-D](https://github.com/StudioNir
 ### Enable automatic caching
 
 1. Check that the preview lists the expected episode files. Configure [CA Mover Tuning](https://github.com/masterwishx/ca.mover.tuning) to exclude the files named in `/mnt/user/appdata/jellycache-d/state/mover-exclusions.txt` on the host. Create that directory and an empty file first if your plugin requires it. This list is regenerated. All scheduled and manual Mover runs must honor it.
-2. Run `bash install-unraid.sh template --enable-writes` and reapply the regenerated template. With Mover idle, try one show using the CLI example below against disposable or independently backed-up episodes. Check playback and the restore after Next Up advances.
-3. Enable **Apply file changes every 15 minutes** in Settings. The service retries on the next interval after an outage or interruption. After two failed worker runs, the container health check reports unhealthy. A successful run clears that status. The dashboard logs contain the details. The default pool reserve is 10 GiB.
+2. With Mover idle, use **Apply now** for a trial with disposable or independently backed-up episodes. Check playback and the restore after Next Up advances.
+3. Enable **Apply file changes every 15 minutes** in Settings. After an outage or interruption, the service retries on the next interval. Two consecutive failed worker runs mark container health unhealthy. A successful run clears that status. The dashboard logs contain details. The default pool reserve is 10 GiB.
 
-For a read-only trial again, rerun the installer without `--enable-writes` and reapply the template. The read-only trial can write private configuration and run reports in appdata.
+The stock template permits manual file changes and starts with scheduled previews. Set `JELLYCACHE_WRITE_MODE` to `preview` in the container settings to disable every apply and restore entry point. For filesystem-enforced read-only access during a trial, also change the Array and Cache mappings to Read Only.
 
-### Docker Compose
+### Docker Compose and local builds
 
-Create a mode-600 `.env` in the repository root with `JELLYFIN_API_KEY` and `JELLYCACHE_PASSWORD`. Set `JELLYCACHE_POOL` if your pool is named something other than `cache`. Run `bash install-unraid.sh compose` for the read-only trial. After previewing and setting up Mover, use `bash install-unraid.sh compose --enable-writes` for live operation. Both commands build the image and start or update the service.
+Save `JELLYFIN_API_KEY` and `JELLYCACHE_PASSWORD` in a mode-600 `.env` file in the repository root. Set `JELLYCACHE_POOL` if your pool is named something other than `cache`. Start the published image with `docker compose --env-file .env -f docker/docker-compose.yml up -d`. For development, append `--build` to build this checkout locally.
 
-### Adding or removing an array disk
+Array disks are included through `/mnt/user0` as Unraid mounts them. The Docker template uses the same fixed mappings when you add a disk. Restore managed episodes before permanently removing their source disk.
 
-Once the changed array is mounted, rerun the installer with the same mode and write-access option. Compose picks up the new bindings and recreates the container as needed. For the Docker tab, select the refreshed user template, and apply it to recreate the container. Regeneration preserves other settings in the existing user template, including credentials and a custom pool mapping.
+### Upgrading from a per-disk installation
 
-If the worker detects a change before you update the container, its run output names the affected disk and gives the refresh instructions. Preview and apply both check the mounts before processing media. Restore any episodes managed on a disk before permanently removing it.
+Keep `/config` pointed at the existing JellyCache-D appdata. Replace the old per-disk mappings and mount-inventory file with the mappings above. The worker accepts earlier journals that record `diskN`, resolves them through `/mnt/user0`, and verifies any changed array inode against the original SHA-256 digest before resuming. Entries lacking that digest stop on an identity change for inspection. Keep the original appdata and media copies if a conflict is reported.
 
 ## File lifecycle
 
-- Jellyfin continues to use the merged filename. JellyCache-D resolves its array disk, copies to a hidden temporary file on the pool, compares SHA-256 digests, and publishes the verified copy. It then renames the array original to `Episode.mkv.jellycache`. This backup contains the full original.
+- Jellyfin continues to use the merged filename. JellyCache-D reads the original through the array-only `/mnt/user0` view, copies to a hidden temporary file on the pool, compares SHA-256 digests, and publishes the verified copy. It then renames the array original to `Episode.mkv.jellycache`. This backup contains the full original.
 - As Next Up advances, the service restores the array filename, moves the managed NVMe file to a private staging name and hashes both copies. It checks both digests against the original transfer digest before deleting the staged duplicate. Older journal entries use a direct hash comparison. An interrupted restore resumes from the journal. A journal under `/config/state` records in-progress transfers so a restart can resume them. Conflicting replacements are reported for inspection.
 - Active playback is checked before modifying files. Restores for a playing series wait until playback stops. Hard-linked source files and symlinked media paths are skipped. The window covers the episode's primary video file. External subtitles and alternate encodes stay in place.
 - An episode already on NVMe is included in Mover exclusions for its window. When it drops out, the service releases that exclusion and leaves relocation to Unraid. Only files recorded in the transfer journal are restored by JellyCache-D.
@@ -58,8 +70,8 @@ The same worker can run once in the container. Preview one show with its Jellyfi
 docker exec jellycache-d python jellycache.py --config /config/config.json --series-id YOUR_SERIES_ID
 ```
 
-Add `--apply` to perform the proposed changes. The worker also runs directly on an Unraid host with Python 3.10+ and `JELLYFIN_API_KEY` set. Copy [docs/config.example.json](docs/config.example.json), change `state_dir` to a persistent host directory, and pass the config to `python3 jellycache.py --config /path/to/config.json`. Use a single state directory for a given library. Direct host runs discover mounted disks under `/mnt`.
+Add `--apply` to perform the proposed changes. The worker also runs directly on an Unraid host with Python 3.10+ and `JELLYFIN_API_KEY` set. Copy [docs/config.example.json](docs/config.example.json), change `state_dir` to a persistent host directory, and pass the config to `python3 jellycache.py --config /path/to/config.json`. Use a single state directory for a given library. Direct host runs use the same `/mnt/user0` array view.
 
 ## Development
 
-Install `requirements-dev.txt` and run `python -m pytest`. The tests use temporary media files and a local Jellyfin HTTP fixture. The GitHub workflow also builds the Docker image and smoke-tests the dashboard on Linux. A published GitHub release triggers the GHCR image build.
+Install `requirements-dev.txt` and run `python -m pytest`. The tests use temporary media files and a local Jellyfin HTTP fixture. The GitHub workflow also builds the Docker image, tests the fixed storage mounts and smoke-tests the dashboard on Linux. A published GitHub release triggers the GHCR image build.

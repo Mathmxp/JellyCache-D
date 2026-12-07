@@ -16,7 +16,7 @@
     <a href="{{ path }}" {% if title == label %}aria-current="page"{% endif %}><span class="nav-icon i-{{ path.strip('/') or 'dashboard' }}" aria-hidden="true"></span>{{ label }}</a>
   {% endfor %}
   </nav>
-  <div class="sidebar-foot"><span class="dot"></span>{{ 'Media writes enabled' if writable else 'Read-only trial' }}</div>
+  <div class="sidebar-foot"><span class="dot"></span>{{ 'Media writes enabled' if writable else 'Preview mode' }}</div>
 </aside>
 <main id="main">
   <header class="page-header"><div class="page-title"><div class="page-icon i-{{ request.url.path.strip('/') or 'dashboard' }}" aria-hidden="true"></div><div>

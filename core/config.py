@@ -88,6 +88,6 @@ class Settings:
 
 
 def media_writes_enabled():
-    # A standalone host CLI is opt-in via --apply. Container images default
-    # to preview, with read-only mounts as a separate kernel-enforced boundary.
+    # The stock image defaults to preview. The template permits manual applies,
+    # while the saved schedule starts in preview mode.
     return os.environ.get("JELLYCACHE_WRITE_MODE", "apply") == "apply"
