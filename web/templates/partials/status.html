@@ -1,19 +1,38 @@
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-<section class="card">
-  <div class="card-header"><h2>Cache runs</h2></div>
-  <div class="card-body">
-  {% if state.mode %}<p>Running {{ state.mode }}…</p>
-  {% elif state.last %}<p>Last {{ state.last.action }} {{ 'completed' if state.last.code == 0 else 'reported errors' }} · <time>{{ state.last.time }}</time></p>
-  {% else %}<p>No runs recorded.</p>{% endif %}
-  {% if config %}<p>Scheduled {{ 'apply' if config.get('scheduled_apply') else 'preview' }} every {{ interval }} minutes.</p>
-  <div class="actions">{% for mode,label in [('preview','Preview'),('apply','Apply now'),('restore','Restore all')] %}
+{% if title == 'Dashboard' %}
+<div class="stats">
+  <a class="stat-card" href="/cache"><span>Cache drive</span><strong>{{ cached_count }}</strong><small>cached episodes · {{ cached_size|filesize }}</small></a>
+  <div class="stat-card"><span>Next Up</span><strong>{{ window }}</strong><small>episodes per series</small></div>
+  <a class="stat-card" href="/settings"><span>Schedule</span><strong>{{ interval }} <small>min</small></strong><small>Scheduled {{ 'apply' if config.get('scheduled_apply') and writable else 'preview' }}</small></a>
+</div>
+<section class="card"><div class="card-header"><h2>Operations</h2>
+  <span class="pill">{{ state.mode or ('Ready' if config else 'Setup needed') }}</span></div>
+<div class="card-body">
+  {% if config %}
+  <div class="actions">{% for mode,label in [('preview','Preview next run'),('apply','Apply now')] %}
     <form method="post" action="/run/{{ mode }}"><input type="hidden" name="token" value="{{ token }}">
-      <button class="btn {{ 'btn-primary' if mode == 'preview' else 'btn-secondary' }}" {% if state.mode or error or not has_key %}disabled{% endif %}>{{ label }}</button>
-    </form>{% endfor %}</div>{% endif %}
-  {% if state.lines %}<pre>{{ state.lines | join('\n') }}</pre>{% endif %}
-  </div>
-</section>
-<section class="card"><div class="card-header"><h2>Managed episodes ({{ entries|length }})</h2></div>
-<div class="card-body">{% if entries %}<div class="table-wrap"><table><thead><tr><th>Episode file</th><th>Array disk</th><th>State</th><th>Size</th></tr></thead><tbody>
+      <button class="btn {{ 'btn-primary' if mode == 'preview' else 'btn-secondary' }}" {% if state.mode or error or not has_key or (mode == 'apply' and not writable) %}disabled{% endif %}>{{ label }}</button>
+    </form>{% endfor %}</div>
+  {% if not writable %}<p class="note">Preview mode blocks apply and restore operations.</p>{% endif %}
+  {% else %}<p>Connect your Jellyfin user to preview the next cache run.</p><a class="btn btn-primary" href="/settings">Set up Jellyfin</a>{% endif %}
+</div></section>
+{% endif %}
+
+{% if title in ('Dashboard','Logs') %}
+<section class="card"><div class="card-header"><h2>{{ 'Recent activity' if title == 'Dashboard' else 'Run output' }}</h2>
+{% if title == 'Dashboard' %}<a href="/logs">View logs →</a>{% endif %}</div>
+<div class="card-body">
+  {% if state.last %}<p class="note">Last {{ state.last.action }} {{ 'completed' if state.last.code == 0 else 'reported errors' }} · <time>{{ state.last.time }}</time></p>{% endif %}
+  {% if state.lines %}<ul class="activity">{% for line in (state.lines[-6:] if title == 'Dashboard' else state.lines)|reverse %}
+    <li>{{ line }}</li>{% endfor %}</ul>{% else %}<p>No activity recorded yet.</p>{% endif %}
+</div></section>
+{% endif %}
+{% if title == 'Cached files' %}
+<section class="card"><div class="card-header"><h2>Managed episodes</h2><span class="pill">{{ entries|length }}</span></div>
+<div class="card-body">{% if entries %}<div class="table-wrap"><table><thead><tr><th>Episode file</th><th>Array location</th><th>State</th><th>Size</th></tr></thead><tbody>
 {% for path, entry in entries.items() %}<tr><td>{{ path }}</td><td>{{ entry.disk }}</td><td>{{ entry.phase }}</td><td>{{ entry.source[1]|filesize }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p>No managed episodes.</p>{% endif %}</div></section>
+{% if entries and writable %}<section class="card"><div class="card-header"><h2>Restore to array</h2></div><div class="card-body">
+<p>Return managed episodes to their original array paths. Turn off scheduled applies first to keep them there.</p>
+<form method="post" action="/run/restore"><input type="hidden" name="token" value="{{ token }}"><button class="btn btn-secondary" {% if state.mode or error or not has_key %}disabled{% endif %}>Restore all</button></form></div></section>{% endif %}
+{% endif %}

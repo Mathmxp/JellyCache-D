@@ -18,34 +18,29 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest
-      - name: Exercise the Unraid installer on temporary Linux mounts
+      - name: Exercise upstream-style array mounts on Linux
+        env:
+          JELLYFIN_API_KEY: test-key
+          JELLYCACHE_PASSWORD: ci-local
+          JELLYCACHE_WRITE_MODE: preview
         run: |
-          sudo mkdir -p /mnt/{disk3,cache,user}
-          # Model Unraid's propagated /mnt mount and two distinct media filesystems.
-          mountpoint -q /mnt || sudo mount --bind /mnt /mnt
-          sudo mount --make-rshared /mnt
-          for name in disk3 cache user; do sudo mount -t tmpfs tmpfs /mnt/$name; done
-          sudo mkdir -p /mnt/user/data/media
-          echo JELLYCACHE_PASSWORD=ci-local > .env
-          echo JELLYFIN_API_KEY=test-key >> .env
-          bash install-unraid.sh
+          sudo mkdir -p /mnt/{user0,cache,user}
+          for name in user0 cache user; do sudo mount -t tmpfs tmpfs /mnt/$name; done
+          sudo mkdir -p /mnt/user/data/media /mnt/user0/data/media
+          docker compose -f docker/docker-compose.yml up --build -d
           curl --retry 20 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:5757/api/health
           curl -fsS -u admin:ci-local http://127.0.0.1:5757/ | grep -q 'JellyCache-D'
-          docker exec jellycache-d test -w /mnt/disk3
-          sudo mkdir -p /mnt/disk5
-          sudo mount -t tmpfs tmpfs /mnt/disk5
+          docker exec jellycache-d test ! -e /var/run/docker.sock
+          docker exec jellycache-d test ! -e /mnt/disk1
           cp docs/config.example.json /tmp/ci-config.json
           docker cp /tmp/ci-config.json jellycache-d:/config/ci-config.json
-          if docker exec jellycache-d python jellycache.py --config /config/ci-config.json > /tmp/ci-preview.log 2>&1; then exit 1; fi
-          cat /tmp/ci-preview.log
-          grep -F 'New array disks need writable mappings: /mnt/disk5' /tmp/ci-preview.log
-          bash install-unraid.sh
-          docker exec jellycache-d python -c "import os; assert os.environ['JELLYCACHE_ARRAY_DISKS'] == 'disk3,disk5'"
-          docker exec jellycache-d test -w /mnt/disk5
-          docker exec jellycache-d python -c "from pathlib import Path; from core.config import Settings; from core.file_operations import Storage; assert set(Storage(Settings.load(Path('/config/ci-config.json'))).disks) == {'disk3', 'disk5'}"
-          sudo mkdir -p /boot/config/plugins/dockerMan/templates-user
-          sudo bash install-unraid.sh template
-          sudo grep -F 'Target="/mnt/disk5"' /boot/config/plugins/dockerMan/templates-user/my-jellycache-d.xml
+          docker exec jellycache-d python -c "from pathlib import Path; from core.config import Settings; from core.file_operations import Storage; s = Storage(Settings.load(Path('/config/ci-config.json'))); assert str(s.array) == '/mnt/user0/data/media'"
+          if docker exec jellycache-d python jellycache.py --apply --config /config/ci-config.json > /tmp/ci-preview.log 2>&1; then exit 1; fi
+          grep -F 'Media writes are disabled' /tmp/ci-preview.log
+          JELLYCACHE_WRITE_MODE=apply docker compose -f docker/docker-compose.yml up -d
+          docker exec jellycache-d python -c "from pathlib import Path; from core.config import Settings; from core.file_operations import Storage; Storage(Settings.load(Path('/config/ci-config.json')))"
+          docker exec jellycache-d sh -c 'echo original > /mnt/user0/data/media/ci-probe'
+          docker exec jellycache-d python -c "from pathlib import Path; from core.file_operations import rename_new; p=Path('/mnt/user0/data/media/ci-probe'); rename_new(p,p.with_suffix('.jellycache')); rename_new(p.with_suffix('.jellycache'),p); assert p.read_text()=='original\n'; p.unlink()"
       - name: Show container log on failure
         if: failure()
         run: docker logs jellycache-d

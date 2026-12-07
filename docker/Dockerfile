@@ -3,11 +3,12 @@ LABEL org.opencontainers.image.title="JellyCache-D" \
       org.opencontainers.image.description="Jellyfin Next Up caching for Unraid" \
       org.opencontainers.image.source="https://github.com/Mathmxp/JellyCache-D"
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 JELLYCACHE_WRITE_MODE=preview
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY core/ core/
+COPY templates/jellycache-d.xml templates/jellycache-d.xml
 COPY web/ web/
 COPY jellycache.py LICENSE.txt ./
 EXPOSE 5757

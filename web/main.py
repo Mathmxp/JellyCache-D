@@ -12,14 +12,18 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core.config import JellycacheError, Settings
+from core.config import JellycacheError, Settings, media_writes_enabled
 from core.file_operations import Journal
 from core.system_utils import format_bytes
+from core.jellyfin_api import WINDOW
 from web.services.scheduler_service import INTERVAL_MINUTES, Service
 
 WEB = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=WEB / "templates")
 templates.env.filters["filesize"] = format_bytes
+PAGES = {"/": "Dashboard", "/cache": "Cached files", "/settings": "Settings", "/logs": "Logs"}
+SUBTITLES = {"Dashboard": "Jellyfin cache overview", "Cached files": "Episodes managed on your NVMe pool",
+             "Logs": "Latest worker output", "Settings": "Single-user Next Up caching"}
 basic = HTTPBasic(realm="JellyCache-D")
 
 
@@ -41,6 +45,17 @@ def create_app(directory=None):
     app.state.service = service
     app.mount("/static", StaticFiles(directory=WEB / "static"), name="static")
 
+    @app.middleware("http")
+    async def privacy_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.update({
+            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; "
+                                       "base-uri 'none'; form-action 'self'",
+        })
+        return response
+
     def authenticate(credentials: HTTPBasicCredentials = Depends(basic)):
         password = os.environ.get("JELLYCACHE_PASSWORD", "")
         if not (password and credentials.username == "admin"
@@ -53,9 +68,12 @@ def create_app(directory=None):
 
     @app.get("/api/health")
     def health():
+        # Expose only coarse health. File paths and errors require authentication.
+        if service.last_report().get("failures", 0) >= 2:
+            raise HTTPException(503, "Repeated worker failures")
         return {"status": "ok"}
 
-    def render(request, template):
+    def render(request, title, template):
         state = service.snapshot()
         config = {}
         entries = {}
@@ -66,18 +84,25 @@ def create_app(directory=None):
                 entries = Journal(Settings.from_dict(config)).entries
         except (ValueError, KeyError, TypeError, OSError, JellycacheError) as exc:
             error = str(exc)
+        cached = [entry for entry in entries.values() if entry["phase"] == "cached"]
         return templates.TemplateResponse(request=request, name=template, context={
-            "state": state, "config": config, "entries": entries, "error": error, "token": csrf,
+            "title": title, "subtitle": SUBTITLES[title], "pages": PAGES, "window": WINDOW,
+            "cached_count": len(cached), "cached_size": sum(e["source"][1] for e in cached),
+            "writable": media_writes_enabled(), "state": state, "config": config, "entries": entries, "error": error, "token": csrf,
             "interval": INTERVAL_MINUTES, "has_key": bool(os.environ.get("JELLYFIN_API_KEY")),
         })
 
-    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(authenticate)])
     def dashboard(request: Request):
-        return render(request, "dashboard.html")
+        return render(request, PAGES[request.url.path], "dashboard.html")
+
+    for path in PAGES:
+        app.add_api_route(path, dashboard, response_class=HTMLResponse, dependencies=[Depends(authenticate)])
 
     @app.get("/status", response_class=HTMLResponse, dependencies=[Depends(authenticate)])
-    def status(request: Request):
-        return render(request, "partials/status.html")
+    def status(request: Request, view: str = "Dashboard"):
+        if view not in ("Dashboard", "Cached files", "Logs"):
+            raise HTTPException(404)
+        return render(request, view, "partials/status.html")
 
     @app.post("/settings", dependencies=[Depends(check_form)])
     def settings(jellyfin_url: str = Form(), jellyfin_user_id: str = Form(),

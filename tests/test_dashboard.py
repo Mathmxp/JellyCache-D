@@ -29,7 +29,7 @@ def test_dashboard_setup_and_worker_failure(tmp_path, monkeypatch, config):
         assert client.get("/api/health").json() == {"status": "ok"}
         assert client.get("/").status_code == 401
         client.auth = ("admin", "testing")
-        home = client.get("/")
+        home = client.get("/settings")
         assert home.status_code == 200
         token = re.search(r'name="token" value="([^"]+)"', home.text)[1]
         assert client.post("/settings", data={**config, "token": "wrong"}).status_code == 403
@@ -91,3 +91,41 @@ def test_host_mover_and_readonly_disk_block_writes(tmp_path, monkeypatch):
         stats.return_value.f_flag = os.ST_RDONLY
         with pytest.raises(JellycacheError, match="read-only"):
             check_writable_mounts([Path("/mnt/disk2")])
+
+
+def test_trial_blocks_all_write_entry_points_and_protects_views(tmp_path, monkeypatch, config):
+    from core.app import main
+    monkeypatch.setenv("JELLYCACHE_WRITE_MODE", "preview")
+    monkeypatch.setenv("JELLYCACHE_PASSWORD", "testing")
+    app = create_app(tmp_path)
+    with TestClient(app) as client:
+        for path in ("/", "/logs", "/cache", "/settings", "/status"):
+            assert client.get(path).status_code == 401
+        client.auth = ("admin", "testing")
+        home = client.get("/settings")
+        token = re.search(r'name="token" value="([^"]+)"', home.text)[1]
+        assert home.headers["Cache-Control"] == "no-store"
+        assert "frame-ancestors 'none'" in home.headers["Content-Security-Policy"]
+        assert client.post("/settings", data={**config, "token": token}).status_code == 200
+        assert client.post("/settings", data={**config, "scheduled_apply": "true", "token": token}).status_code == 400
+        for action in ("apply", "restore"):
+            assert client.post(f"/run/{action}", data={"token": token}).status_code == 400
+        assert main(["--apply", "--config", str(tmp_path / "config.json")]) == 1
+        assert not (tmp_path / "state").exists()
+
+
+def test_repeated_failures_are_visible_without_exposing_media_names(tmp_path, monkeypatch):
+    monkeypatch.setenv("JELLYCACHE_PASSWORD", "testing")
+    app = create_app(tmp_path)
+    service = app.state.service
+    with TestClient(app) as client:
+        service.messages.append("/private/media/title.mkv")
+        service.record_result("apply", 1)
+        assert client.get("/api/health").status_code == 200
+        service.record_result("apply", 1)
+        response = client.get("/api/health")
+        assert response.status_code == 503
+        assert "title.mkv" not in response.text
+        assert Service(tmp_path).last_report()["failures"] == 2
+        service.record_result("apply", 0)
+        assert client.get("/api/health").status_code == 200

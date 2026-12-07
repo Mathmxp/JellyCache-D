@@ -6,8 +6,8 @@ import os
 import sys
 from pathlib import Path
 
-from core.config import JellycacheError, Settings, identifier
-from core.file_operations import CacheRun, Journal, Storage, run_lock
+from core.config import JellycacheError, Settings, identifier, media_writes_enabled
+from core.file_operations import CacheRun, Journal, JournalWriteError, Storage, run_lock
 from core.jellyfin_api import Jellyfin
 
 
@@ -21,6 +21,8 @@ def main(argv=None):
     parser.add_argument("--restore-all", action="store_true", help="restore managed episodes, respecting playback")
     args = parser.parse_args(argv)
     try:
+        if args.apply and not media_writes_enabled():
+            raise JellycacheError("Media writes are disabled. Set JELLYCACHE_WRITE_MODE to apply in the container settings.")
         settings = Settings.load(args.config)
         series = identifier(args.series_id) if args.series_id else None
         api = Jellyfin(settings, os.environ.get("JELLYFIN_API_KEY"))
@@ -35,7 +37,7 @@ def main(argv=None):
             runner = CacheRun(settings, storage, journal, api, args.apply, series)
             runner.run(desired, active)
             return int(bool(runner.errors))
-    except (OSError, ValueError, TypeError, KeyError, JellycacheError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, JellycacheError, JournalWriteError) as exc:
         print(f"jellycache: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

@@ -1,4 +1,4 @@
-"""Verified, journaled cache and restore operations on physical Unraid mounts."""
+"""Verified, journaled transfers between the Unraid array and NVMe pool."""
 
 import contextlib
 import ctypes
@@ -15,9 +15,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from core.config import DISK, JellycacheError, identifier, relative
+from core.config import DISK, JellycacheError, identifier, relative, media_writes_enabled
 from core.jellyfin_api import Episode
-from core.unraid_mounts import INVENTORY, REFRESH, validate_array_bindings
 from core.system_utils import cleanup_empty_parent_folders
 
 BACKUP_SUFFIX = ".jellycache"
@@ -96,55 +95,54 @@ def mover_idle():
 def check_writable_mounts(paths):
     for path in paths:
         if os.statvfs(path).f_flag & os.ST_RDONLY:
-            raise JellycacheError(f"Mount {path} is read-only. {REFRESH}")
+            raise JellycacheError(f"Mount {path} is read-only. Set the array and pool mappings to Read/Write in the container settings.")
 
 
 class Storage:
     def __init__(self, settings):
         self.share = settings.share_root
         self.pool = settings.pool_root
-        mount = Path(*self.pool.parts[:3])
-        suffix = self.share.parts[3:]
-        if not Path("/mnt/user").is_mount() or not mount.is_mount():
-            raise JellycacheError("The Unraid merged share or configured NVMe pool is not mounted")
+        self.pool_mount = Path(*self.pool.parts[:3])
+        self.array_mount = Path("/mnt/user0")
+        for mount in (Path("/mnt/user"), self.array_mount, self.pool_mount):
+            if not mount.is_mount() or mount.is_symlink():
+                raise JellycacheError(f"Required Unraid mount {mount} is not mounted. Check the container path mappings.")
         if not self.share.is_dir() or self.share.resolve() != self.share:
             raise JellycacheError("The merged library must be an existing path, without symlinks")
-        self.pool_mount = mount
-        self.disks = {}
-        for disk in sorted(Path("/mnt").iterdir()):
-            if DISK.fullmatch(disk.name) and disk.is_mount() and not disk.is_symlink():
-                self.disks[disk.name] = disk.joinpath(*suffix)
-        # Docker mounts /mnt recursively read-only, exposing the full disk
-        # inventory, then overlays writable binds for the pool and each disk.
-        host_proc = os.environ.get("JELLYCACHE_HOST_PROC")
-        if host_proc:
-            disk_mounts = [Path("/mnt") / name for name in self.disks]
-            validate_array_bindings(disk_mounts, Path(host_proc), os.environ.get(INVENTORY))
-            check_writable_mounts([mount, *disk_mounts])
-        if not self.disks:
-            raise JellycacheError("No mounted Unraid array data disks were found")
-        pool_device = mount.stat().st_dev
-        if any((Path("/mnt") / name).stat().st_dev == pool_device for name in self.disks):
-            raise JellycacheError("The pool and array mounts must refer to different filesystems")
+        if self.array_mount.stat().st_dev == self.pool_mount.stat().st_dev:
+            raise JellycacheError("The array and pool mappings refer to the same filesystem")
+        if media_writes_enabled():
+            check_writable_mounts([self.array_mount, self.pool_mount])
+        self.array = self.array_mount.joinpath(*self.share.parts[3:])
 
     def locate(self, rel):
-        found = []
-        for disk, root in self.disks.items():
-            path = confined(root, rel)
-            if signature(path) is not None:
-                found.append((disk, path))
-            if signature(path.with_name(path.name + BACKUP_SUFFIX)) is not None:
-                raise JellycacheError(f"An unmanaged .jellycache backup exists for {rel}")
-        if len(found) != 1:
-            raise JellycacheError(f"Expected one array copy of {rel}, found {len(found)}")
-        return found[0]
+        source, backup, _ = self.paths(rel, "user0")
+        if signature(backup) is not None:
+            raise JellycacheError(f"An unmanaged .jellycache backup exists for {rel}")
+        if signature(source) is None:
+            raise JellycacheError(f"Episode is absent from the array-only view: {rel}")
+        return "user0", source
 
-    def paths(self, rel, disk):
-        if disk not in self.disks:
-            raise JellycacheError(f"Recorded array disk {disk} is unavailable")
-        source = confined(self.disks[disk], rel)
+    def paths(self, rel, location):
+        # Older journals record diskN. Resolve them through the same array-only
+        # view and require the recorded identity or a verified original digest.
+        if location != "user0" and not DISK.fullmatch(location):
+            raise JellycacheError("Invalid recorded array location")
+        source = confined(self.array, rel)
         cache = confined(self.pool, rel)
         return source, source.with_name(source.name + BACKUP_SUFFIX), cache
+
+    def verify_array_identity(self, path, entry):
+        actual = signature(path)
+        if actual is None or actual == entry["source"]:
+            return
+        if not entry.get("sha256") or actual[1] != entry["source"][1]:
+            raise JellycacheError("Array file identity changed; retaining both copies for inspection")
+        # A FUSE mount can assign a different inode after a remount or rename.
+        # Only the original content digest permits accepting that new inode.
+        if checked_digest(path, actual)[0] != entry["sha256"]:
+            raise JellycacheError("Array content differs from the original transfer")
+        entry["source"] = actual
 
     def assert_visible(self, rel, expected):
         visible = signature(confined(self.share, rel))
@@ -166,33 +164,52 @@ def new_parents(dest, src):
     if os.geteuid() == 0:
         os.chown(dest, info.st_uid, info.st_gid)
     os.chmod(dest, stat.S_IMODE(info.st_mode))
+    sync_dir(dest.parent)
 
 
-def copy_verified(src, stage, expected):
+def checked_digest(path, expected):
+    """Hash a stable regular file and return the change time of the verified inode."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or signature(path) != expected or before.st_ino != expected[0]:
+            raise JellycacheError(f"File changed before verification: {path}")
+        digest = hashlib.sha256()
+        for data in iter(lambda: handle.read(CHUNK), b""):
+            digest.update(data)
+        if path.lstat().st_ctime_ns != before.st_ctime_ns or signature(path) != expected:
+            raise JellycacheError(f"File changed during verification: {path}")
+    return digest.hexdigest(), before.st_ctime_ns
+
+
+def copy_verified(src, stage, target, expected):
     digest = hashlib.sha256()
-    with src.open("rb") as source, stage.open("xb") as target:
-        original = os.fstat(source.fileno())
-        if [original.st_ino, original.st_size, original.st_mtime_ns] != expected:
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        original = os.fstat(fd)
+        if not stat.S_ISREG(original.st_mode) or [original.st_ino, original.st_size, original.st_mtime_ns] != expected:
             raise JellycacheError(f"Source changed before copying: {src}")
         for data in iter(lambda: source.read(CHUNK), b""):
             target.write(data)
             digest.update(data)
-        after = os.fstat(source.fileno())
-        if after.st_ctime_ns != original.st_ctime_ns or signature(src) != expected:
+        if os.fstat(fd).st_ctime_ns != original.st_ctime_ns or signature(src) != expected:
             raise JellycacheError(f"Source changed during copying: {src}")
         if os.geteuid() == 0:
             os.fchown(target.fileno(), original.st_uid, original.st_gid)
-        os.fchmod(target.fileno(), stat.S_IMODE(original.st_mode))
+        os.fchmod(target.fileno(), original.st_mode & 0o777)
         target.flush()
         os.utime(target.fileno(), ns=(original.st_atime_ns, original.st_mtime_ns))
         os.fsync(target.fileno())
-    with stage.open("rb") as check:
-        result = hashlib.sha256()
-        for data in iter(lambda: check.read(CHUNK), b""):
-            result.update(data)
-    if signature(stage)[1] != expected[1] or result.digest() != digest.digest():
+    snapshot = signature(stage)
+    if (not snapshot or snapshot[0] != os.fstat(target.fileno()).st_ino or snapshot[1] != expected[1]
+            or checked_digest(stage, snapshot)[0] != digest.hexdigest()
+            or src.lstat().st_ctime_ns != original.st_ctime_ns or signature(src) != expected):
         raise JellycacheError(f"Copy verification failed: {src}")
-    return signature(stage)
+    return snapshot, digest.hexdigest()
+
+
+class JournalWriteError(RuntimeError):
+    """Stop the whole run when durable intent or exclusions cannot be saved."""
 
 
 class Journal:
@@ -213,7 +230,8 @@ class Journal:
         for name, entry in state["episodes"].items():
             rel = relative(name)
             if (str(rel) != name or not isinstance(entry, dict)
-                    or not isinstance(entry.get("disk"), str) or not DISK.fullmatch(entry["disk"])
+                    or not isinstance(entry.get("disk"), str)
+                    or (entry["disk"] != "user0" and not DISK.fullmatch(entry["disk"]))
                     or entry.get("phase") not in {"caching", "cached", "restoring"}
                     or not isinstance(entry.get("stage"), str) or not STAGE.fullmatch(entry["stage"])):
                 raise JellycacheError(f"Invalid journal entry for {name!r}")
@@ -226,11 +244,16 @@ class Journal:
                 if (not isinstance(value, list) or len(value) != 3
                         or any(type(part) is not int for part in value)):
                     raise JellycacheError(f"Invalid file signature in journal for {name!r}")
+            if "sha256" in entry and not re.fullmatch(r"[a-f0-9]{64}", str(entry["sha256"])):
+                raise JellycacheError(f"Invalid digest for {name!r}")
             self.entries[rel] = entry
 
     def save(self):
-        atomic_write(self.path, json.dumps({"version": 1, "settings": self.settings.identity,
+        try:
+            atomic_write(self.path, json.dumps({"version": 1, "settings": self.settings.identity,
             "episodes": {str(key): value for key, value in self.entries.items()}}, indent=2) + "\n")
+        except OSError as exc:
+            raise JournalWriteError(f"Unable to save the transfer journal: {exc}") from exc
         self.update_exclusions()
 
     def update_exclusions(self):
@@ -238,9 +261,14 @@ class Journal:
         for rel, entry in self.entries.items():
             cache = self.settings.pool_root / rel
             files.add(str(cache))
-            if entry["phase"] == "caching":
+            if entry["phase"] in {"caching", "restoring"}:
                 files.add(str(cache.with_name(entry["stage"])))
-        atomic_write(self.exclusions, "".join(line + "\n" for line in sorted(files)))
+        contents = "".join(line + "\n" for line in sorted(files))
+        try:
+            if not self.exclusions.is_file() or self.exclusions.read_text() != contents:
+                atomic_write(self.exclusions, contents)
+        except OSError as exc:
+            raise JournalWriteError(f"Unable to save Mover exclusions: {exc}") from exc
 
 
 class CacheRun:
@@ -307,11 +335,11 @@ class CacheRun:
         for rel, entry in list(self.journal.entries.items()):
             if self.series and entry["series"] != self.series:
                 continue
-            if entry["phase"] != "cached" or rel not in desired:
-                try:
+            try:
+                if entry["phase"] != "cached" or rel not in desired or signature(confined(self.storage.pool, rel)) is None:
                     self.manage(rel, entry, rel in desired, active)
-                except (OSError, JellycacheError) as exc:
-                    self.problem(rel, exc)
+            except (OSError, JellycacheError) as exc:
+                self.problem(rel, exc)
         for rel, episode in desired.items():
             try:
                 cache = confined(self.storage.pool, rel)
@@ -354,7 +382,10 @@ class CacheRun:
                  "stage": stage.name, "source": original, "copy": None}
         self.journal.entries[rel] = entry
         self.journal.save()  # persist intent and exclude both names before writing media
-        entry["copy"] = copy_verified(source, stage, original)
+        with stage.open("xb") as target:
+            entry["stage_inode"] = os.fstat(target.fileno()).st_ino
+            self.journal.save()  # only this inode belongs to the in-progress transfer
+            entry["copy"], entry["sha256"] = copy_verified(source, stage, target, original)
         self.journal.save()  # capture the verified NVMe inode before publishing it
         self.mover_check()
         active = self.api.playback()
@@ -371,6 +402,7 @@ class CacheRun:
             raise JellycacheError("The files changed before archiving the array original")
         self.mover_check()
         rename_new(source, backup)
+        self.storage.verify_array_identity(backup, entry)
         try:
             self.storage.assert_visible(rel, entry["copy"])
         except (OSError, JellycacheError):
@@ -387,6 +419,15 @@ class CacheRun:
             return
         self.mover_check()
         source, backup, cache = self.storage.paths(rel, entry["disk"])
+        # Revalidate legacy direct-disk entries and FUSE inode changes before
+        # comparing the restart state. The whole update is saved before I/O.
+        previous_identity = entry["source"]
+        if signature(source) is None:
+            self.storage.verify_array_identity(backup, entry)
+        elif signature(backup) is None:
+            self.storage.verify_array_identity(source, entry)
+        if entry["source"] != previous_identity:
+            self.journal.save()
         normal, archived, pooled = map(signature, (source, backup, cache))
         if entry["phase"] == "caching":
             stage = cache.with_name(entry["stage"])
@@ -406,10 +447,12 @@ class CacheRun:
                     if wanted:
                         self.commit_cache(rel, entry, source, backup, cache)
                         return
-                    cache.unlink()
-                    sync_dir(cache.parent)
+                    entry["phase"] = "restoring"
+                    self.journal.save()
+                    return self.manage(rel, entry, wanted, active)
                 if staged is not None:
-                    if entry["copy"] is not None and staged != entry["copy"]:
+                    if (entry["copy"] is None and staged[0] != entry.get("stage_inode")
+                            or entry["copy"] is not None and staged != entry["copy"]):
                         raise JellycacheError("The temporary NVMe file was modified")
                     stage.unlink()
                     sync_dir(stage.parent)
@@ -422,26 +465,53 @@ class CacheRun:
 
         # A Jellyfin refresh can produce a different ID for a file. The path is
         # what we manage; we restore only when it is outside the desired window.
-        for disk, root in self.storage.disks.items():
-            if disk != entry["disk"] and signature(confined(root, rel)) is not None:
-                raise JellycacheError(f"Another array copy exists on {disk}")
         if entry["phase"] == "cached":
-            if normal is not None or archived != entry["source"] or pooled != entry["copy"]:
+            if normal is not None or archived != entry["source"] or pooled not in (None, entry["copy"]):
                 raise JellycacheError("Managed files changed or went missing; leaving them in place")
             entry["phase"] = "restoring"
             self.journal.save()
-        if archived == entry["source"] and normal is None and pooled == entry["copy"]:
+        stage = cache.with_name(entry["stage"])
+        if archived == entry["source"] and normal is None and pooled in (None, entry["copy"]):
+            if pooled is None and (not entry.get("sha256") or checked_digest(backup, entry["source"])[0] != entry["sha256"]):
+                raise JellycacheError("Cannot confirm the remaining array backup")
             rename_new(backup, source)
+            self.storage.verify_array_identity(source, entry)
+            self.journal.save()
         elif not (archived is None and normal == entry["source"] and pooled in (None, entry["copy"])):
             raise JellycacheError("Unexpected files after interrupted restore; leaving them in place")
-        if signature(source) != entry["source"]:
-            raise JellycacheError("Restored array file could not be verified")
         self.storage.assert_visible(rel, entry["source"])
+        staged = signature(stage)
         if pooled is not None:
-            if signature(cache) != entry["copy"]:
-                raise JellycacheError("NVMe copy changed during restore; leaving it in place")
-            cache.unlink()
-            sync_dir(cache.parent)
+            if staged is not None or signature(cache) != entry["copy"]:
+                raise JellycacheError("Unexpected NVMe copy or staging file during restore")
+            # Move the exact directory entry out of the media namespace before
+            # inspecting it. A replacement at the public path is never unlinked.
+            rename_new(cache, stage)
+            staged = signature(stage)
+        if staged is not None:
+            try:
+                if staged != entry["copy"]:
+                    raise JellycacheError("NVMe file identity changed during restore")
+                array_hash, array_ctime = checked_digest(source, entry["source"])
+                pool_hash, pool_ctime = checked_digest(stage, entry["copy"])
+                if array_hash != pool_hash or array_hash != entry.get("sha256", array_hash):
+                    raise JellycacheError("Content verification failed; retaining both files")
+                self.mover_check()
+                if self.api.playback().protects(episode):
+                    raise JellycacheError("Playback started during verification; retry next run")
+                self.storage.assert_visible(rel, entry["source"])
+                if (source.lstat().st_ctime_ns != array_ctime or signature(source) != entry["source"]
+                        or stage.lstat().st_ctime_ns != pool_ctime or signature(stage) != staged
+                        or signature(cache) is not None):
+                    raise JellycacheError("Files changed during restore; retaining both files")
+            except (OSError, JellycacheError):
+                if signature(cache) is None:
+                    rename_new(stage, cache)
+                raise
+            stage.unlink()
+            sync_dir(stage.parent)
+        elif signature(source) != entry["source"]:
+            raise JellycacheError("Restored array file could not be verified")
         del self.journal.entries[rel]
         self.journal.save()
         cleanup_empty_parent_folders(str(cache), str(self.storage.pool))

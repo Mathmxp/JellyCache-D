@@ -43,7 +43,7 @@ class Jellyfin:
             raise JellycacheError("Set JELLYFIN_API_KEY to a Jellyfin API key")
         self.settings = settings
         self.token = token
-        self.opener = urllib.request.build_opener(NoRedirect())
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def get(self, endpoint, **params):
         query = "?" + urllib.parse.urlencode(params) if params else ""

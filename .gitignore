@@ -7,4 +7,3 @@ __pycache__/
 /config/
 config.json
 state/
-docker/docker-compose.disks.json*

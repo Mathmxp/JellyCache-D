@@ -28,6 +28,7 @@ class LocalStorage(files.Storage):
         self.share = base / "merged"
         self.pool = self.pool_mount = base / "pool"
         self.disks = {"disk1": base / "disk1"}
+        self.array = self.disks["disk1"]
         for path in (self.share, self.pool, *self.disks.values()):
             path.mkdir()
 
@@ -272,6 +273,125 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertFalse(cache.exists())
         self.assertNotIn(self.rel(0), files.Journal(self.settings).entries)
+
+    def test_same_size_corruption_with_original_mtime_keeps_both_files(self):
+        self.run_job()
+        source, backup, cache = self.storage.paths(self.rel(0), "disk1")
+        original = cache.read_bytes()
+        stamp = backup.stat()
+        backup.write_bytes(b"X" * len(original))
+        os.utime(backup, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.next_up = [1]
+        self.assertEqual(self.run_job().errors, 1)
+        self.assertEqual(cache.read_bytes(), original)
+        self.assertEqual(source.read_bytes(), b"X" * len(original))
+        self.assertIn(self.rel(0), files.Journal(self.settings).entries)
+
+    def test_interrupted_after_hiding_cache_copy_resumes_verification(self):
+        self.run_job()
+        self.next_up = []
+        source, _, cache = self.storage.paths(self.rel(0), "disk1")
+        expected = cache.read_bytes()
+        actual = files.rename_new
+        def interrupt(src, dst):
+            actual(src, dst)
+            if src == cache:
+                raise KeyboardInterrupt
+        with patch.object(files, "rename_new", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_job()
+        self.assertEqual(source.read_bytes(), expected)
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), expected)
+        self.assertFalse(files.Journal(self.settings).entries)
+
+    def test_missing_pool_file_recovered_from_recorded_digest(self):
+        self.run_job()
+        source, _, cache = self.storage.paths(self.rel(0), "disk1")
+        expected = cache.read_bytes()
+        cache.unlink()
+        self.next_up = []
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), expected)
+
+    def test_journal_failure_stops_before_touching_media(self):
+        with patch.object(files, "atomic_write", side_effect=OSError("disk full")):
+            with self.assertRaises(files.JournalWriteError):
+                self.run_job()
+        self.assertFalse(list(self.storage.pool.rglob("*")))
+        self.assertFalse(list(self.storage.disks["disk1"].rglob("*.jellycache")))
+
+    def test_recovers_an_interrupted_partial_copy(self):
+        source, _, _ = self.storage.paths(self.rel(0), "disk1")
+        expected = source.read_bytes()
+        def interrupt(src, stage, target, signature):
+            target.write(b"partial")
+            raise KeyboardInterrupt
+        with patch.object(files, "copy_verified", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_job()
+        self.assertEqual(source.read_bytes(), expected)
+        self.assertEqual(self.run_job().errors, 0)
+        self.next_up = []
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), expected)
+
+    def test_legacy_disk_journal_resolves_through_array_view_using_digest(self):
+        self.run_job()
+        rel = self.rel(0)
+        source, backup, cache = self.storage.paths(rel, "user0")
+        original = cache.read_bytes()
+        journal = files.Journal(self.settings)
+        journal.entries[rel]["disk"] = "disk1"
+        journal.save()
+        # A remounted FUSE view may assign a different inode for the same file.
+        stamp = backup.stat()
+        replacement = backup.with_name("replacement")
+        replacement.write_bytes(original)
+        os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        os.replace(replacement, backup)
+        self.next_up = []
+        self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(cache.exists())
+        self.assertFalse(files.Journal(self.settings).entries)
+
+    def test_changed_array_inode_with_different_content_is_held(self):
+        self.run_job()
+        rel = self.rel(0)
+        source, backup, cache = self.storage.paths(rel, "user0")
+        original = cache.read_bytes()
+        stamp = backup.stat()
+        replacement = backup.with_name("replacement")
+        replacement.write_bytes(b"X" * len(original))
+        os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        os.replace(replacement, backup)
+        self.next_up = []
+        self.assertEqual(self.run_job().errors, 1)
+        self.assertFalse(source.exists())
+        self.assertEqual(cache.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), b"X" * len(original))
+
+    def test_rename_inode_changes_do_not_break_cache_restore(self):
+        rel = self.rel(0)
+        source, backup, cache = self.storage.paths(rel, "user0")
+        original = source.read_bytes()
+        rename = files.rename_new
+        def fuse_rename(src, dst):
+            rename(src, dst)
+            if dst in (source, backup):
+                stamp = dst.stat()
+                replacement = dst.with_name("fuse-replacement")
+                replacement.write_bytes(dst.read_bytes())
+                os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                os.replace(replacement, dst)
+        with patch.object(files, "rename_new", side_effect=fuse_rename):
+            self.assertEqual(self.run_job().errors, 0)
+            self.assertEqual(backup.read_bytes(), original)
+            self.assertEqual(files.Journal(self.settings).entries[rel]["disk"], "user0")
+            self.next_up = []
+            self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(backup.exists())
+        self.assertFalse(cache.exists())
 
     def test_existing_array_file_is_not_overwritten(self):
         self.run_job()

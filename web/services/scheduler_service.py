@@ -1,7 +1,6 @@
 """Schedule cache runs and serialize them with dashboard actions."""
 
 import json
-import logging
 import subprocess
 import sys
 import threading
@@ -11,12 +10,11 @@ from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from core.config import Settings
+from core.config import Settings, media_writes_enabled
 from core.file_operations import Journal, atomic_write
 
 ROOT = Path(__file__).resolve().parents[2]
 INTERVAL_MINUTES = 15
-logger = logging.getLogger(__name__)
 
 
 class Service:
@@ -54,6 +52,8 @@ class Service:
         with self.lock:
             if self.mode:
                 raise ValueError("Wait for the current run to finish before changing settings")
+            if data.get("scheduled_apply") and not media_writes_enabled():
+                raise ValueError("This installation has read-only media access")
             previous = self.settings()
             if previous:
                 journal = Journal(Settings.from_dict(previous))
@@ -73,7 +73,9 @@ class Service:
             config = self.settings()
             Settings.from_dict(config)
             if action == "scheduled":
-                action = "apply" if config.get("scheduled_apply") is True else "preview"
+                action = "apply" if config.get("scheduled_apply") is True and media_writes_enabled() else "preview"
+            if action in {"apply", "restore"} and not media_writes_enabled():
+                raise ValueError("This installation has read-only media access")
             if action not in {"preview", "apply", "restore"}:
                 raise ValueError("Unknown cache operation")
             self.mode = action
@@ -94,7 +96,6 @@ class Service:
                                   text=True, errors="replace") as process:
                 for line in process.stdout:
                     message = line.rstrip()
-                    logger.info("%s", message)
                     with self.lock:
                         self.messages.append(message)
                 code = process.wait()
@@ -104,14 +105,31 @@ class Service:
         finally:
             with self.lock:
                 try:
-                    record = {"action": action, "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                              "code": code, "lines": list(self.messages)}
-                    atomic_write(self.report, json.dumps(record) + "\n")
+                    self.record_result(action, code)
                 finally:
                     self.mode = None
 
+    def last_report(self):
+        try:
+            record = json.loads(self.report.read_text())
+            if not isinstance(record, dict) or type(record.get("failures", 0)) is not int:
+                raise ValueError("Invalid run report")
+            return record
+        except FileNotFoundError:
+            return {}
+        except (ValueError, UnicodeError):
+            return {"failures": 2, "code": 1, "action": "run",
+                    "lines": ["Previous run report unreadable. The next run will replace it."]}
+
+    def record_result(self, action, code):
+        # Survives container restarts. One transient failure gets a scheduled retry.
+        failures = self.last_report().get("failures", 0) + 1 if code else 0
+        record = {"action": action, "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  "code": code, "lines": list(self.messages), "failures": failures}
+        atomic_write(self.report, json.dumps(record) + "\n")
+
     def snapshot(self):
         with self.lock:
-            last = json.loads(self.report.read_text()) if self.report.exists() else {}
+            last = self.last_report()
             return {"mode": self.mode, "last": last,
                     "lines": list(self.messages) if self.mode else last.get("lines", [])}
