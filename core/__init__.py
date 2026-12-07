@@ -1,1 +1,1 @@
-"""JellyCache-D, a Jellyfin Next Up cache for Unraid."""
+"""JellyCache-D, a Jellyfin Continue Watching cache for Unraid."""

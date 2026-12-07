@@ -1,6 +1,6 @@
 # JellyCache-D
 
-JellyCache-D keeps the next five episodes of each series in one Jellyfin user's **Next Up** on an Unraid NVMe pool. The episode shown in Next Up counts as number one. The window follows Jellyfin's episode order across seasons and can be shorter at the end of a series. Every 15 minutes the service checks for changes. A dashboard on port 5757 shows the run output and managed files.
+JellyCache-D keeps the next five episodes of each series in one Jellyfin user's **Continue Watching** on an Unraid NVMe pool. The partially watched episode counts as number one, followed by up to four episodes. If a series has multiple unfinished episodes, the most recently played one starts its window. The window follows Jellyfin's episode order across seasons and can be shorter at the end of a series. Every 15 minutes the service checks for changes. A dashboard on port 5757 shows the run output and managed files. Selection uses Jellyfin’s resumable episode list. The dashboard resolves the username to the internal user ID when saving, and existing configurations with an ID remain supported. A series qualifies while it has a partially watched episode for the configured user. Once that episode is finished and the series leaves Continue Watching, its managed files become eligible for restore. Active playback still protects the series.
 
 This is a focused fork of [StudioNirin/PlexCache-D](https://github.com/StudioNirin/PlexCache-D). It adapts the upstream Docker dashboard and array-backup workflow and uses the JellyCache single-user transfer journal. Jellyfin is the only media server dependency. The upstream MIT license and attribution are in [LICENSE.txt](LICENSE.txt).
 
@@ -22,7 +22,7 @@ If your NVMe pool has a different name, set both sides of that mapping to `/mnt/
 
 1. After publishing a container release, save [templates/jellycache-d.xml](templates/jellycache-d.xml) on Unraid as `/boot/config/plugins/dockerMan/templates-user/my-jellycache-d.xml`. In **Docker → Add Container**, select **my-jellycache-d**.
 2. The Repository field is `ghcr.io/mathmxp/jellycache-d:latest`. Enter a dedicated Jellyfin API key and a dashboard password, check the paths above, and click **Apply**.
-3. Open the dashboard on port **5757**, sign in as **admin**, and open **Settings**. Enter the Jellyfin URL and the user ID from the user's Jellyfin admin page. Confirm the three media paths and select **Preview next run**.
+3. Open the dashboard on port **5757**, sign in as **admin**, and open **Settings**. Enter the Jellyfin URL and your Jellyfin username, for example `mathmxp`. Confirm the three media paths and select **Preview next run**.
 
    | Setting | Example |
    | --- | --- |
@@ -33,7 +33,7 @@ If your NVMe pool has a different name, set both sides of that mapping to `/mnt/
 ### Enable automatic caching
 
 1. Check that the preview lists the expected episode files. Configure [CA Mover Tuning](https://github.com/masterwishx/ca.mover.tuning) to exclude the files named in `/mnt/user/appdata/jellycache-d/state/mover-exclusions.txt` on the host. Create that directory and an empty file first if your plugin requires it. This list is regenerated. All scheduled and manual Mover runs must honor it.
-2. With Mover idle, use **Apply now** for a trial with disposable or independently backed-up episodes. Check playback and the restore after Next Up advances.
+2. With Mover idle, use **Apply now** for a trial with disposable or independently backed-up episodes. Check playback and the restore after Continue Watching advances.
 3. Enable **Apply file changes every 15 minutes** in Settings. After an outage or interruption, the service retries on the next interval. Two consecutive failed worker runs mark container health unhealthy. A successful run clears that status. The dashboard logs contain details. The default pool reserve is 10 GiB.
 
 The stock template permits manual file changes and starts with scheduled previews. Set `JELLYCACHE_WRITE_MODE` to `preview` in the container settings to disable every apply and restore entry point. For filesystem-enforced read-only access during a trial, also change the Array and Cache mappings to Read Only.
@@ -51,7 +51,7 @@ Keep `/config` pointed at the existing JellyCache-D appdata. Replace the old per
 ## File lifecycle
 
 - Jellyfin continues to use the merged filename. JellyCache-D reads the original through the array-only `/mnt/user0` view, copies to a hidden temporary file on the pool, compares SHA-256 digests, and publishes the verified copy. It then renames the array original to `Episode.mkv.jellycache`. This backup contains the full original.
-- As Next Up advances, the service restores the array filename, moves the managed NVMe file to a private staging name and hashes both copies. It checks both digests against the original transfer digest before deleting the staged duplicate. Older journal entries use a direct hash comparison. An interrupted restore resumes from the journal. A journal under `/config/state` records in-progress transfers so a restart can resume them. Conflicting replacements are reported for inspection.
+- As the Continue Watching window advances or a series leaves that list, the service restores the array filename, moves the managed NVMe file to a private staging name and hashes both copies. It checks both digests against the original transfer digest before deleting the staged duplicate. Older journal entries use a direct hash comparison. An interrupted restore resumes from the journal. A journal under `/config/state` records in-progress transfers so a restart can resume them. Conflicting replacements are reported for inspection.
 - Active playback is checked before modifying files. Restores for a playing series wait until playback stops. Hard-linked source files and symlinked media paths are skipped. The window covers the episode's primary video file. External subtitles and alternate encodes stay in place.
 - An episode already on NVMe is included in Mover exclusions for its window. When it drops out, the service releases that exclusion and leaves relocation to Unraid. Only files recorded in the transfer journal are restored by JellyCache-D.
 - To retire the service, turn off scheduled applies, use **Restore all**, wait for any active playback to finish, and verify the managed list is empty before removing its state. Keep Jellyfin available for the playback check. JellyCache-D uses its own appdata and does not import PlexCache-D state or adopt its backups. Restore upstream-managed files first if both tools would manage the same library.
@@ -64,7 +64,7 @@ A live transfer requires write access to the configured disks and pool. The writ
 
 ## Command line
 
-The same worker can run once in the container. Preview one show with its Jellyfin series ID, or omit `--series-id` for all Next Up series.
+The same worker can run once in the container. Preview one show with its Jellyfin series ID, or omit `--series-id` for all Continue Watching series.
 
 ```sh
 docker exec jellycache-d python jellycache.py --config /config/config.json --series-id YOUR_SERIES_ID
@@ -75,3 +75,8 @@ Add `--apply` to perform the proposed changes. The worker also runs directly on 
 ## Development
 
 Install `requirements-dev.txt` and run `python -m pytest`. The tests use temporary media files and a local Jellyfin HTTP fixture. The GitHub workflow also builds the Docker image, tests the fixed storage mounts and smoke-tests the dashboard on Linux. A published GitHub release triggers the GHCR image build.
+
+
+## Updating an existing installation
+
+Publish a new GitHub release to build the container image. Update or force-update JellyCache-D in Unraid. Use **Preview next run** to review the Continue Watching selection and proposed restores before applying it. Existing settings and transfer journals remain compatible.

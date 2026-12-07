@@ -1,6 +1,6 @@
 FROM python:3.11-slim
 LABEL org.opencontainers.image.title="JellyCache-D" \
-      org.opencontainers.image.description="Jellyfin Next Up caching for Unraid" \
+      org.opencontainers.image.description="Jellyfin Continue Watching caching for Unraid" \
       org.opencontainers.image.source="https://github.com/Mathmxp/JellyCache-D"
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 JELLYCACHE_WRITE_MODE=preview

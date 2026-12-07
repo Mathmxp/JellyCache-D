@@ -12,10 +12,10 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core.config import JellycacheError, Settings, media_writes_enabled
+from core.config import JellycacheError, Settings, media_writes_enabled, server_url
 from core.file_operations import Journal
 from core.system_utils import format_bytes
-from core.jellyfin_api import WINDOW
+from core.jellyfin_api import WINDOW, Jellyfin
 from web.services.scheduler_service import INTERVAL_MINUTES, Service
 
 WEB = Path(__file__).resolve().parent
@@ -23,7 +23,7 @@ templates = Jinja2Templates(directory=WEB / "templates")
 templates.env.filters["filesize"] = format_bytes
 PAGES = {"/": "Dashboard", "/cache": "Cached files", "/settings": "Settings", "/logs": "Logs"}
 SUBTITLES = {"Dashboard": "Jellyfin cache overview", "Cached files": "Episodes managed on your NVMe pool",
-             "Logs": "Latest worker output", "Settings": "Single-user Next Up caching"}
+             "Logs": "Latest worker output", "Settings": "Single-user Continue Watching caching"}
 basic = HTTPBasic(realm="JellyCache-D")
 
 
@@ -105,15 +105,24 @@ def create_app(directory=None):
         return render(request, view, "partials/status.html")
 
     @app.post("/settings", dependencies=[Depends(check_form)])
-    def settings(jellyfin_url: str = Form(), jellyfin_user_id: str = Form(),
+    def settings(jellyfin_url: str = Form(), jellyfin_user_id: str = Form(""),
+                 jellyfin_username: str = Form(""),
                  jellyfin_media_root: str = Form(), share_root: str = Form(),
                  pool_root: str = Form(), min_free_gib: int = Form(),
                  scheduled_apply: bool = Form(False)):
         try:
-            service.save(dict(jellyfin_url=jellyfin_url.strip(), jellyfin_user_id=jellyfin_user_id.strip(),
-                              jellyfin_media_root=jellyfin_media_root, share_root=share_root, pool_root=pool_root,
-                              min_free_gib=min_free_gib, state_dir=str(service.directory / "state"),
-                              scheduled_apply=scheduled_apply))
+            url = server_url(jellyfin_url)
+            username = jellyfin_username.strip()
+            if username:
+                api = Jellyfin(url, os.environ.get("JELLYFIN_API_KEY"))
+                jellyfin_user_id, username = api.resolve_username(username)
+            data = dict(jellyfin_url=url, jellyfin_user_id=jellyfin_user_id.strip(),
+                        jellyfin_media_root=jellyfin_media_root, share_root=share_root, pool_root=pool_root,
+                        min_free_gib=min_free_gib, state_dir=str(service.directory / "state"),
+                        scheduled_apply=scheduled_apply)
+            if username:
+                data["jellyfin_username"] = username
+            service.save(data)
         except (ValueError, OSError, JellycacheError, KeyError, TypeError) as exc:
             raise HTTPException(400, str(exc)) from exc
         return RedirectResponse("/", 303)

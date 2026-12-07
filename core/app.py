@@ -1,4 +1,4 @@
-"""Keep the next five episodes of each Jellyfin Next Up series on an Unraid pool."""
+"""Keep the next five episodes of each Jellyfin Continue Watching series on an Unraid pool."""
 
 import argparse
 import contextlib
@@ -25,7 +25,8 @@ def main(argv=None):
             raise JellycacheError("Media writes are disabled. Set JELLYCACHE_WRITE_MODE to apply in the container settings.")
         settings = Settings.load(args.config)
         series = identifier(args.series_id) if args.series_id else None
-        api = Jellyfin(settings, os.environ.get("JELLYFIN_API_KEY"))
+        api = Jellyfin(settings.url, os.environ.get("JELLYFIN_API_KEY"),
+                       settings.user_id, settings.jellyfin_root)
         storage = Storage(settings)
         with run_lock(settings.state_dir) if args.apply else contextlib.nullcontext():
             journal = Journal(settings)
@@ -33,7 +34,7 @@ def main(argv=None):
             if desired is None:
                 return 0
             active = api.playback()
-            print(f"{'APPLY' if args.apply else 'DRY RUN'}: {len(desired)} episode file(s) in Next Up windows")
+            print(f"{'APPLY' if args.apply else 'DRY RUN'}: {len(desired)} episode file(s) in Continue Watching windows")
             runner = CacheRun(settings, storage, journal, api, args.apply, series)
             runner.run(desired, active)
             return int(bool(runner.errors))

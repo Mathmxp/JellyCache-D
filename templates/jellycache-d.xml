@@ -8,7 +8,7 @@
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <ExtraParams>--read-only --security-opt=no-new-privileges --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m</ExtraParams>
-  <Overview>Keep each Jellyfin Next Up episode and the following four episodes on NVMe. Uses the same array, cache and user-share mounts as PlexCache-D. Scheduled runs preview until enabled in the dashboard. Configure Mover Tuning exclusions before applying media changes.</Overview>
+  <Overview>Keep each Jellyfin Continue Watching episode and the following four episodes on NVMe. Uses the same array, cache and user-share mounts as PlexCache-D. Scheduled runs preview until enabled in the dashboard. Configure Mover Tuning exclusions before applying media changes.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:5757]/</WebUI>
   <Config Name="Dashboard" Target="5757" Default="5757" Mode="tcp" Type="Port" Display="always" Required="true" Description="" Mask="false">5757</Config>

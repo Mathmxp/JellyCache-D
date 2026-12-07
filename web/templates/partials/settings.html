@@ -1,12 +1,17 @@
 <section class="card"><div class="card-header"><h2>Jellyfin connection and storage</h2></div>
 <form method="post" action="/settings" class="card-body settings">
   <input type="hidden" name="token" value="{{ token }}">
-  {% for name, label, default in [('jellyfin_url','Jellyfin server URL',''),('jellyfin_user_id','Jellyfin user ID',''),
+  {% for name, label, default in [('jellyfin_url','Jellyfin server URL',''),('jellyfin_username','Jellyfin username',''),
     ('jellyfin_media_root','Media path inside Jellyfin','/data/media'),('share_root','Merged Unraid media path','/mnt/user/data/media'),
     ('pool_root','NVMe media path','/mnt/cache/data/media'),('min_free_gib','Keep free on NVMe (GiB)',10)] %}
-    <label>{{ label }}<input required name="{{ name }}" value="{{ config.get(name, default) }}"
+    <label>{{ label }}<input {% if name != 'jellyfin_username' or not config.get('jellyfin_user_id') %}required{% endif %} name="{{ name }}" value="{{ config.get(name, default) }}"
+       {% if name == 'jellyfin_username' %}placeholder="mathmxp"{% endif %}
        {% if name == 'jellyfin_url' %}type="url" placeholder="http://tower:8096"{% elif name == 'min_free_gib' %}type="number" min="1"{% endif %}></label>
   {% endfor %}
+  {% if config.get('jellyfin_user_id') %}
+  <input type="hidden" name="jellyfin_user_id" value="{{ config.jellyfin_user_id }}">
+  {% if not config.get('jellyfin_username') %}<p>Your existing user is configured. Enter its username to display the name here.</p>{% endif %}
+  {% endif %}
   <label class="checkbox"><input type="checkbox" {% if not writable %}disabled{% endif %} name="scheduled_apply" value="true" {% if writable and config.get('scheduled_apply') %}checked{% endif %}> Apply file changes every {{ interval }} minutes</label>
   <p>With this box cleared, scheduled runs preview the five-episode window.</p>
   <button class="btn btn-primary">Save settings</button>
