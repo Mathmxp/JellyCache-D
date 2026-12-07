@@ -71,3 +71,23 @@ def test_user_template_is_installable_without_generation():
     assert mounts["/mnt/user"] == ("/mnt/user", "ro")
     assert not any(name.startswith("/mnt/disk") for name in mounts)
     assert root.findtext("Privileged") == "false"
+
+
+def test_unraid_form_can_render_all_configs_and_both_credentials():
+    # Unraid's xmlToVar forwards only attributes present in the XML. Its
+    # makeConfig then calls opts.Default.split for every Variable.
+    root = ET.parse(ROOT / "templates/jellycache-d.xml").getroot()
+    fields = {"Name", "Target", "Default", "Mode", "Description",
+              "Type", "Display", "Required", "Mask"}
+    configs = {node.get("Target"): node for node in root.findall("Config")}
+    for node in configs.values():
+        assert fields <= node.attrib.keys(), node.get("Name")
+        if node.get("Type") == "Variable":
+            assert isinstance(node.get("Default"), str)
+    for target in ("JELLYFIN_API_KEY", "JELLYCACHE_PASSWORD"):
+        field = configs[target]
+        assert field.get("Display") == "always"
+        assert field.get("Mask") == "true"
+        assert field.get("Required") == "true"
+        assert field.get("Default") == ""
+        assert not field.text
