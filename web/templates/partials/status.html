@@ -2,7 +2,7 @@
 {% if title == 'Dashboard' %}
 <div class="stats">
   <a class="stat-card" href="/cache"><span>Cache drive</span><strong>{{ cached_count }}</strong><small>cached episodes · {{ cached_size|filesize }}</small></a>
-  <div class="stat-card"><span>Next Up</span><strong>{{ window }}</strong><small>episodes per series</small></div>
+  <div class="stat-card"><span>Continue Watching</span><strong>{{ window }}</strong><small>episodes per series</small></div>
   <a class="stat-card" href="/settings"><span>Schedule</span><strong>{{ interval }} <small>min</small></strong><small>Scheduled {{ 'apply' if config.get('scheduled_apply') and writable else 'preview' }}</small></a>
 </div>
 <section class="card"><div class="card-header"><h2>Operations</h2>

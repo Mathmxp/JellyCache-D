@@ -32,7 +32,7 @@ class Service:
 
     def start(self):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.scheduler.add_job(self.scheduled, "interval", minutes=INTERVAL_MINUTES, id="next-up")
+        self.scheduler.add_job(self.scheduled, "interval", minutes=INTERVAL_MINUTES, id="continue-watching")
         self.scheduler.start()
 
     def stop(self):

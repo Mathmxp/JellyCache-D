@@ -58,8 +58,19 @@ class IntegrationTests(unittest.TestCase):
                     self.send_error(401)
                     return
                 fixture.calls.append((url.path, query))
-                if url.path == "/jellyfin/Shows/NextUp":
-                    items = [fixture.episodes[i] for i in fixture.next_up]
+                if url.path == "/jellyfin/Users":
+                    if fixture.fail_users:
+                        self.send_error(503)
+                        return
+                    payload = fixture.users
+                elif url.path == "/jellyfin/Shows/NextUp":
+                    payload = {"Items": [fixture.episodes[i] for i in fixture.next_up],
+                               "TotalRecordCount": len(fixture.next_up)}
+                elif url.path == "/jellyfin/UserItems/Resume":
+                    if fixture.fail_resume:
+                        self.send_error(503)
+                        return
+                    items = [fixture.episodes[i] for i in fixture.resume]
                     start = int(query["startIndex"][0])
                     limit = int(query["limit"][0])
                     payload = {"Items": items[start:start + limit], "TotalRecordCount": len(items)}
@@ -104,11 +115,14 @@ class IntegrationTests(unittest.TestCase):
         self.settings = Settings(f"http://127.0.0.1:{self.server.server_port}/jellyfin", key(21),
                                     PurePosixPath("/data/media"), self.storage.share,
                                     self.storage.pool, self.base / "state", 1)
-        self.api = Jellyfin(self.settings, "fake-key")
+        self.api = Jellyfin(self.settings.url, "fake-key", self.settings.user_id, self.settings.jellyfin_root)
         self.server.fixture = self
         self.calls, self.episodes, self.sessions = [], [], []
-        self.fail_episodes = self.fail_sessions = False
-        self.next_up = [0]
+        self.fail_episodes = self.fail_sessions = self.fail_resume = False
+        self.resume = [0]
+        self.next_up = [6]
+        self.fail_users = False
+        self.users = [{"Id": self.settings.user_id, "Name": "mathmxp", "Policy": {"IsDisabled": False}}]
         for i, (show, number) in enumerate((("A", "S01E09"), ("A", "S01E10"), ("A", "S02E01"),
                                             ("A", "S02E02"), ("A", "S02E03"), ("A", "S02E04"),
                                             ("B", "S01E01"), ("B", "S01E02"))):
@@ -134,17 +148,76 @@ class IntegrationTests(unittest.TestCase):
             job.run(desired, self.api.playback())
         return job
 
-    def test_window_starts_at_next_up_and_uses_jellyfin_order_across_seasons(self):
-        self.next_up = [0, 6]
+    def test_window_starts_at_continue_watching_and_uses_jellyfin_order_across_seasons(self):
+        self.resume = [0, 6]
         with patch.object(jellyfin_api, "PAGE", 1):
             desired = self.api.desired()
         self.assertEqual(list(desired), [self.rel(i) for i in (0, 1, 2, 3, 4, 6, 7)])
         self.assertEqual(list(self.api.desired(key(12))), [self.rel(6), self.rel(7)])
-        next_calls = [query for path, query in self.calls if path.endswith("/NextUp")]
+        next_calls = [query for path, query in self.calls if path.endswith("/Resume")]
         self.assertEqual([q["startIndex"] for q in next_calls[:2]], [["0"], ["1"]])
         self.assertTrue(all(q["userId"] == [self.settings.user_id] for q in next_calls))
 
-    def test_alternate_version_uses_next_up_file_and_four_successors(self):
+    def test_username_resolves_case_insensitively_to_one_enabled_user(self):
+        self.assertEqual(self.api.resolve_username(" MathMxP "), (self.settings.user_id, "mathmxp"))
+        self.users.append({**self.users[0], "Id": key(999), "Name": "MATHMXP"})
+        with self.assertRaisesRegex(JellycacheError, "exactly one"):
+            self.api.resolve_username("mathmxp")
+
+    def test_disabled_or_missing_username_is_rejected(self):
+        with self.assertRaisesRegex(JellycacheError, "exactly one"):
+            self.api.resolve_username("missing")
+        self.users[0]["Policy"]["IsDisabled"] = True
+        with self.assertRaisesRegex(JellycacheError, "disabled"):
+            self.api.resolve_username("mathmxp")
+
+    def test_settings_save_resolves_username_and_failure_keeps_previous_config(self):
+        from fastapi.testclient import TestClient
+        from web.main import create_app
+        app = create_app(self.base / "dashboard")
+        data = {"jellyfin_url": self.settings.url, "jellyfin_username": "MathMxP",
+                "share_root": "/mnt/user/data/media", "pool_root": "/mnt/cache/data/media",
+                "jellyfin_media_root": "/data/media", "min_free_gib": 10}
+        with patch.dict(os.environ, {"JELLYCACHE_PASSWORD": "testing", "JELLYFIN_API_KEY": "fake-key"}):
+            with TestClient(app) as client:
+                client.auth = ("admin", "testing")
+                import re
+                token = re.search(r'name="token" value="([^"]+)"', client.get("/settings").text)[1]
+                response = client.post("/settings", data={**data, "token": token})
+                self.assertEqual(response.status_code, 200)
+                saved = app.state.service.settings()
+                self.assertEqual(saved["jellyfin_user_id"], self.settings.user_id)
+                self.assertEqual(saved["jellyfin_username"], "mathmxp")
+                before = app.state.service.config.read_bytes()
+                self.fail_users = True
+                self.assertEqual(client.post("/settings", data={**data, "token": token}).status_code, 400)
+                self.assertEqual(app.state.service.config.read_bytes(), before)
+                self.assertNotIn("fake-key", before.decode())
+
+    def test_next_up_only_series_are_excluded(self):
+        desired = self.api.desired()
+        self.assertEqual(list(desired), [self.rel(i) for i in range(5)])
+        self.assertFalse(any(path.endswith("/NextUp") for path, _ in self.calls))
+        resume_query = self.calls[0][1]
+        self.assertEqual(resume_query["includeItemTypes"], ["Episode"])
+        self.assertEqual(resume_query["excludeActiveSessions"], ["false"])
+
+    def test_multiple_unfinished_episodes_start_at_most_recent_for_each_show(self):
+        self.resume = [1, 0, 6]
+        desired = self.api.desired()
+        self.assertEqual(list(desired), [self.rel(i) for i in (1, 2, 3, 4, 5, 6, 7)])
+
+    def test_resume_outage_retains_managed_files(self):
+        self.run_job()
+        _, backup, cache = self.storage.paths(self.rel(0), "user0")
+        original = cache.read_bytes()
+        self.fail_resume = True
+        with self.assertRaisesRegex(JellycacheError, "HTTP 503"):
+            self.run_job()
+        self.assertEqual(cache.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), original)
+
+    def test_alternate_version_uses_resume_file_and_four_successors(self):
         anchor = {**self.episodes[0], "Id": key(321), "ParentIndexNumber": 1, "IndexNumber": 9}
         canonical = {**self.episodes[0], "ParentIndexNumber": 1, "IndexNumber": 9}
         listing = [canonical, *self.episodes[1:6]]
@@ -158,7 +231,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(desired[self.rel(0)].id, anchor["Id"])
 
     def test_preexisting_pool_episode_is_excluded_then_released(self):
-        self.next_up = [6]
+        self.resume = [6]
         path = self.storage.pool / self.rel(6)
         path.parent.mkdir(parents=True)
         path.write_bytes(b"existing file")
@@ -166,7 +239,7 @@ class IntegrationTests(unittest.TestCase):
         journal = files.Journal(self.settings)
         self.assertIn(str(path), journal.exclusions.read_text().splitlines())
         self.assertNotIn(self.rel(6), journal.entries)
-        self.next_up = []
+        self.resume = []
         self.run_job()
         self.assertEqual(path.read_bytes(), b"existing file")
         self.assertNotIn(str(path), journal.exclusions.read_text().splitlines())
@@ -193,7 +266,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(backup.read_bytes(), old_bytes)
         self.assertEqual(cache.read_bytes(), old_bytes)
         self.assertIn(str(cache), files.Journal(self.settings).exclusions.read_text().splitlines())
-        self.next_up = [1]
+        self.resume = [1]
         self.assertEqual(self.run_job().errors, 0)
         self.assertEqual(source.read_bytes(), old_bytes)
         self.assertFalse(backup.exists())
@@ -206,7 +279,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_playing_series_blocks_restore_but_not_prefetch(self):
         self.assertEqual(self.run_job().errors, 0)
-        self.next_up = [1]
+        self.resume = [1]
         self.sessions = [{"NowPlayingItem": {**self.episodes[0], "Path": None}}]
         self.assertEqual(self.run_job().errors, 0)
         self.assertTrue((self.storage.pool / self.rel(0)).exists())
@@ -214,7 +287,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_unavailable_jellyfin_does_not_restore(self):
         self.run_job()
-        self.next_up = [1]
+        self.resume = [1]
         self.fail_sessions = True
         with self.assertRaisesRegex(JellycacheError, "HTTP 503"):
             self.run_job()
@@ -228,7 +301,7 @@ class IntegrationTests(unittest.TestCase):
         self.run_job()
         source, backup, cache = self.storage.paths(self.rel(0), "disk1")
         cache.write_bytes(b"changed video")
-        self.next_up = [1]
+        self.resume = [1]
         self.assertEqual(self.run_job().errors, 1)
         self.assertEqual(cache.read_bytes(), b"changed video")
         self.assertTrue(backup.exists())
@@ -254,7 +327,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_recovers_when_interrupted_after_restoring_the_array_name(self):
         self.run_job()
-        self.next_up = [1]
+        self.resume = [1]
         source, backup, cache = self.storage.paths(self.rel(0), "disk1")
         actual = files.rename_new
 
@@ -281,7 +354,7 @@ class IntegrationTests(unittest.TestCase):
         stamp = backup.stat()
         backup.write_bytes(b"X" * len(original))
         os.utime(backup, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        self.next_up = [1]
+        self.resume = [1]
         self.assertEqual(self.run_job().errors, 1)
         self.assertEqual(cache.read_bytes(), original)
         self.assertEqual(source.read_bytes(), b"X" * len(original))
@@ -289,7 +362,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_interrupted_after_hiding_cache_copy_resumes_verification(self):
         self.run_job()
-        self.next_up = []
+        self.resume = []
         source, _, cache = self.storage.paths(self.rel(0), "disk1")
         expected = cache.read_bytes()
         actual = files.rename_new
@@ -309,7 +382,7 @@ class IntegrationTests(unittest.TestCase):
         source, _, cache = self.storage.paths(self.rel(0), "disk1")
         expected = cache.read_bytes()
         cache.unlink()
-        self.next_up = []
+        self.resume = []
         self.assertEqual(self.run_job().errors, 0)
         self.assertEqual(source.read_bytes(), expected)
 
@@ -330,7 +403,7 @@ class IntegrationTests(unittest.TestCase):
             self.run_job()
         self.assertEqual(source.read_bytes(), expected)
         self.assertEqual(self.run_job().errors, 0)
-        self.next_up = []
+        self.resume = []
         self.assertEqual(self.run_job().errors, 0)
         self.assertEqual(source.read_bytes(), expected)
 
@@ -348,7 +421,7 @@ class IntegrationTests(unittest.TestCase):
         replacement.write_bytes(original)
         os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         os.replace(replacement, backup)
-        self.next_up = []
+        self.resume = []
         self.assertEqual(self.run_job().errors, 0)
         self.assertEqual(source.read_bytes(), original)
         self.assertFalse(cache.exists())
@@ -364,7 +437,7 @@ class IntegrationTests(unittest.TestCase):
         replacement.write_bytes(b"X" * len(original))
         os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         os.replace(replacement, backup)
-        self.next_up = []
+        self.resume = []
         self.assertEqual(self.run_job().errors, 1)
         self.assertFalse(source.exists())
         self.assertEqual(cache.read_bytes(), original)
@@ -387,7 +460,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.run_job().errors, 0)
             self.assertEqual(backup.read_bytes(), original)
             self.assertEqual(files.Journal(self.settings).entries[rel]["disk"], "user0")
-            self.next_up = []
+            self.resume = []
             self.assertEqual(self.run_job().errors, 0)
         self.assertEqual(source.read_bytes(), original)
         self.assertFalse(backup.exists())
@@ -397,7 +470,7 @@ class IntegrationTests(unittest.TestCase):
         self.run_job()
         source, backup, cache = self.storage.paths(self.rel(0), "disk1")
         source.write_bytes(b"new version")
-        self.next_up = [1]
+        self.resume = [1]
         self.assertEqual(self.run_job().errors, 1)
         self.assertEqual(source.read_bytes(), b"new version")
         self.assertTrue(backup.exists())

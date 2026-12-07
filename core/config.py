@@ -20,6 +20,16 @@ def identifier(value):
         raise JellycacheError("Jellyfin returned an invalid or missing ID") from exc
 
 
+def server_url(value):
+    if not isinstance(value, str):
+        raise JellycacheError("Set the Jellyfin HTTP(S) server URL")
+    url = urllib.parse.urlsplit(value.strip())
+    if (url.scheme not in {"http", "https"} or not url.hostname or url.username
+            or url.password or url.query or url.fragment):
+        raise JellycacheError("Set the Jellyfin HTTP(S) server URL")
+    return url.geturl().rstrip("/")
+
+
 def absolute(value):
     if not isinstance(value, str) or any(ord(c) < 32 for c in value):
         raise JellycacheError("Invalid absolute path")
@@ -57,13 +67,7 @@ class Settings:
     def from_dict(cls, raw):
         if not isinstance(raw, dict):
             raise JellycacheError("Configuration must be a JSON object")
-        raw_url = raw.get("jellyfin_url", "")
-        if not isinstance(raw_url, str):
-            raise JellycacheError("Set jellyfin_url to the Jellyfin HTTP(S) base URL")
-        url = urllib.parse.urlsplit(raw_url)
-        if (url.scheme not in {"http", "https"} or not url.hostname or url.username
-                or url.password or url.query or url.fragment):
-            raise JellycacheError("Set jellyfin_url to the Jellyfin HTTP(S) base URL")
+        url = server_url(raw.get("jellyfin_url", ""))
         share = absolute(raw["share_root"])
         pool = absolute(raw["pool_root"])
         state = Path(absolute(raw["state_dir"]))
@@ -77,7 +81,7 @@ class Settings:
         reserve = raw.get("min_free_gib", 10)
         if isinstance(reserve, bool) or not isinstance(reserve, int) or reserve < 1:
             raise JellycacheError("min_free_gib must be an integer of at least 1")
-        return cls(url.geturl().rstrip("/"), identifier(raw["jellyfin_user_id"]),
+        return cls(url, identifier(raw["jellyfin_user_id"]),
                    absolute(raw.get("jellyfin_media_root", "/data/media")),
                    Path(share), Path(pool), state, reserve * 1024 ** 3)
 
