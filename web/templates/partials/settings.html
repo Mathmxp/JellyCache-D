@@ -12,7 +12,7 @@
   <input type="hidden" name="jellyfin_user_id" value="{{ config.jellyfin_user_id }}">
   {% if not config.get('jellyfin_username') %}<p>Your existing user is configured. Enter its username to display the name here.</p>{% endif %}
   {% endif %}
-  <label class="checkbox"><input type="checkbox" {% if not writable %}disabled{% endif %} name="scheduled_apply" value="true" {% if writable and config.get('scheduled_apply') %}checked{% endif %}> Apply file changes every {{ interval }} minutes</label>
+  <label class="checkbox"><input type="checkbox" {% if not writable %}disabled{% endif %} name="scheduled_apply" value="true" {% if writable and config.get('scheduled_apply') %}checked{% endif %}> Apply file changes every {{ interval_hours }} hours</label>
   <p>With this box cleared, scheduled runs preview the five-episode window.</p>
   <button class="btn btn-primary">Save settings</button>
 </form>
