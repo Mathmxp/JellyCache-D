@@ -64,18 +64,51 @@ def atomic_write(path, contents):
             os.unlink(name)
 
 
-def rename_new(src, dst):
-    """Rename atomically without overwriting an existing file (Linux/Unraid)."""
+def _rename_exclusive(src, dst):
+    """Attempt the platform's atomic no-overwrite rename."""
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin":  # allows testing on macOS
         result = libc.renamex_np(os.fsencode(src), os.fsencode(dst), 4)  # RENAME_EXCL
     elif hasattr(libc, "renameat2"):
         result = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(dst), 1)
     else:
-        raise JellycacheError("The system does not provide a no-overwrite rename")
+        raise OSError(errno.ENOSYS, "Exclusive rename is unavailable")
     if result:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(dst))
+
+
+def finish_linked_rename(src, dst, expected):
+    """Finish an interrupted exclusive link/unlink of a recorded regular file."""
+    if expected is None or signature(src) != expected or signature(dst) != expected:
+        return False
+    if not os.path.samefile(src, dst):
+        return False
+    sync_dir(dst.parent)  # persist the surviving name before removing its alias
+    src.unlink()
+    sync_dir(src.parent)
+    return True
+
+
+def rename_new(src, dst):
+    """Publish a regular file without replacing an existing destination.
+
+    Unraid shfs can reject RENAME_NOREPLACE. Its exclusive hard-link operation
+    supplies the same destination protection. The journal recovers a stop
+    between publishing the link and unlinking the old name.
+    """
+    try:
+        _rename_exclusive(src, dst)
+    except OSError as exc:
+        if exc.errno not in {errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP}:
+            raise
+        expected = signature(src)
+        if expected is None:
+            raise FileNotFoundError(src)
+        os.link(src, dst, follow_symlinks=False)
+        if not finish_linked_rename(src, dst, expected):
+            raise JellycacheError("Files changed during exclusive link; retaining both names")
+        return
     sync_dir(dst.parent)
 
 
@@ -419,15 +452,22 @@ class CacheRun:
             return
         self.mover_check()
         source, backup, cache = self.storage.paths(rel, entry["disk"])
+        stage = cache.with_name(entry["stage"])
+        if entry["phase"] == "caching":
+            finish_linked_rename(stage, cache, entry["copy"])
         # Revalidate legacy direct-disk entries and FUSE inode changes before
         # comparing the restart state. The whole update is saved before I/O.
         previous_identity = entry["source"]
         if signature(source) is None:
             self.storage.verify_array_identity(backup, entry)
-        elif signature(backup) is None:
+        elif signature(backup) is None or os.path.samefile(source, backup):
             self.storage.verify_array_identity(source, entry)
         if entry["source"] != previous_identity:
             self.journal.save()
+        if entry["phase"] == "caching" and entry["copy"] is not None and signature(cache) == entry["copy"]:
+            finish_linked_rename(source, backup, entry["source"])
+        elif entry["phase"] == "restoring":
+            finish_linked_rename(backup, source, entry["source"])
         normal, archived, pooled = map(signature, (source, backup, cache))
         if entry["phase"] == "caching":
             stage = cache.with_name(entry["stage"])
@@ -480,6 +520,8 @@ class CacheRun:
         elif not (archived is None and normal == entry["source"] and pooled in (None, entry["copy"])):
             raise JellycacheError("Unexpected files after interrupted restore; leaving them in place")
         self.storage.assert_visible(rel, entry["source"])
+        if finish_linked_rename(cache, stage, entry["copy"]):
+            pooled = None
         staged = signature(stage)
         if pooled is not None:
             if staged is not None or signature(cache) != entry["copy"]:
