@@ -16,7 +16,7 @@ from core.config import JellycacheError, Settings, media_writes_enabled, server_
 from core.file_operations import Journal
 from core.system_utils import format_bytes
 from core.jellyfin_api import WINDOW, Jellyfin
-from web.services.scheduler_service import INTERVAL_MINUTES, Service
+from web.services.scheduler_service import INTERVAL_HOURS, Service
 
 WEB = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=WEB / "templates")
@@ -89,7 +89,7 @@ def create_app(directory=None):
             "title": title, "subtitle": SUBTITLES[title], "pages": PAGES, "window": WINDOW,
             "cached_count": len(cached), "cached_size": sum(e["source"][1] for e in cached),
             "writable": media_writes_enabled(), "state": state, "config": config, "entries": entries, "error": error, "token": csrf,
-            "interval": INTERVAL_MINUTES, "has_key": bool(os.environ.get("JELLYFIN_API_KEY")),
+            "interval_hours": INTERVAL_HOURS, "has_key": bool(os.environ.get("JELLYFIN_API_KEY")),
         })
 
     def dashboard(request: Request):

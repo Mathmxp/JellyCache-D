@@ -14,7 +14,7 @@ from core.config import Settings, media_writes_enabled
 from core.file_operations import Journal, atomic_write
 
 ROOT = Path(__file__).resolve().parents[2]
-INTERVAL_MINUTES = 15
+INTERVAL_HOURS = 12
 
 
 class Service:
@@ -32,7 +32,7 @@ class Service:
 
     def start(self):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.scheduler.add_job(self.scheduled, "interval", minutes=INTERVAL_MINUTES, id="continue-watching")
+        self.scheduler.add_job(self.scheduled, "interval", hours=INTERVAL_HOURS, id="continue-watching")
         self.scheduler.start()
 
     def stop(self):
