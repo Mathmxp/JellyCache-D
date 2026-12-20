@@ -1,6 +1,7 @@
 """Test Jellyfin's HTTP contract and the actual file lifecycle on temp storage."""
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -491,6 +492,79 @@ class IntegrationTests(unittest.TestCase):
             files.rename_new(src, dst)
         self.assertEqual(src.read_text(), "source")
         self.assertEqual(dst.read_text(), "destination")
+
+    def test_link_fallback_cannot_replace_existing_destination(self):
+        src, dst = self.base / "src", self.base / "dst"
+        src.write_bytes(b"source")
+        dst.write_bytes(b"foreign file")
+        with patch.object(files, "_rename_exclusive", side_effect=OSError(errno.EINVAL, "shfs")):
+            with self.assertRaises(FileExistsError):
+                files.rename_new(src, dst)
+        self.assertEqual(src.read_bytes(), b"source")
+        self.assertEqual(dst.read_bytes(), b"foreign file")
+
+    def test_unsupported_link_fallback_preserves_source(self):
+        src, dst = self.base / "src", self.base / "dst"
+        src.write_bytes(b"source")
+        with patch.object(files, "_rename_exclusive", side_effect=OSError(errno.EINVAL, "shfs")), \
+                patch.object(files.os, "link", side_effect=OSError(errno.EPERM, "no links")):
+            with self.assertRaises(OSError):
+                files.rename_new(src, dst)
+        self.assertEqual(src.read_bytes(), b"source")
+        self.assertFalse(dst.exists())
+
+    def interrupt_link(self, operation):
+        source, backup, cache = self.storage.paths(self.rel(0), "user0")
+        if operation in ("restore", "hide"):
+            self.assertEqual(self.run_job().errors, 0)
+            self.resume = []
+        actual = os.link
+        def interrupt(src, dst, **kwargs):
+            actual(src, dst, **kwargs)
+            if ((operation == "publish" and dst == cache)
+                    or (operation == "archive" and dst == backup)
+                    or (operation == "restore" and src == backup)
+                    or (operation == "hide" and src == cache)):
+                self.linked_paths = src, dst
+                raise KeyboardInterrupt
+        with patch.object(files.os, "link", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_job()
+        self.assertTrue(os.path.samefile(*self.linked_paths))
+        return source, backup, cache
+
+    def recover_link(self, operation):
+        with patch.object(files, "_rename_exclusive", side_effect=OSError(errno.EINVAL, "shfs")):
+            source, backup, cache = self.interrupt_link(operation)
+            self.assertEqual(self.run_job().errors, 0)
+            self.resume = []
+            self.assertEqual(self.run_job().errors, 0)
+        self.assertEqual(source.read_bytes(), b"video 0")
+        self.assertEqual(source.stat().st_nlink, 1)
+        self.assertFalse(backup.exists())
+        self.assertFalse(cache.exists())
+        self.assertFalse(files.Journal(self.settings).entries)
+        self.assertFalse(list(self.storage.pool.rglob("*.partial")))
+
+    def test_link_fallback_recovers_interrupted_pool_publish(self):
+        self.recover_link("publish")
+
+    def test_link_fallback_recovers_interrupted_array_archive(self):
+        self.recover_link("archive")
+
+    def test_link_fallback_recovers_interrupted_array_restore(self):
+        self.recover_link("restore")
+
+    def test_link_fallback_recovers_interrupted_pool_hide(self):
+        self.recover_link("hide")
+
+    def test_interrupted_archive_with_missing_pool_keeps_playable_original(self):
+        with patch.object(files, "_rename_exclusive", side_effect=OSError(errno.EINVAL, "shfs")):
+            source, backup, cache = self.interrupt_link("archive")
+            cache.unlink()
+            self.assertEqual(self.run_job().errors, 1)
+        self.assertEqual(source.read_bytes(), b"video 0")
+        self.assertEqual(backup.read_bytes(), b"video 0")
+        self.assertIn(self.rel(0), files.Journal(self.settings).entries)
 
 
 if __name__ == "__main__":
